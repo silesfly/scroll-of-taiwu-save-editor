@@ -291,11 +291,13 @@
     if (currentCharId != null && rows.some((r) => Number(r.id) === Number(currentCharId))) {
       return currentCharId;
     }
-    currentCharId = rows[0].id;
+    const hero = rows.find((r) => r.isHero === true);
+    currentCharId = hero ? hero.id : rows[0].id;
     return currentCharId;
   }
 
   function renderCharList() {
+    const MAX_CHAR_ROWS = 200;
     const box = $('#char-list');
     if (!box) return;
     if (!hasLocal()) {
@@ -305,7 +307,12 @@
     const rows = listChars();
     if (!rows.length) { box.innerHTML = '<li class="empty">표시할 인물이 없습니다</li>'; return; }
     ensureCharSelected();
-    box.innerHTML = rows.map((c) => {
+    let visible = rows.slice(0, MAX_CHAR_ROWS);
+    const selected = rows.find((r) => Number(r.id) === Number(currentCharId));
+    if (selected && !visible.some((r) => Number(r.id) === Number(selected.id))) {
+      visible = [selected].concat(rows.slice(0, MAX_CHAR_ROWS - 1));
+    }
+    let html = visible.map((c) => {
       const cls = ['char-row'];
       if (Number(c.id) === Number(currentCharId)) cls.push('active');
       if (c.isHero) cls.push('hero');
@@ -319,6 +326,10 @@
         (tags.length ? '<span class="char-tags">' + tags.map(esc).join(' ') + '</span>' : '') +
         '</button></li>';
     }).join('');
+    if (rows.length > visible.length) {
+      html += '<li class="empty">전체 ' + rows.length + '명 중 ' + visible.length + '명만 표시 중입니다. 검색 또는 태오촌 필터로 좁혀 보세요.</li>';
+    }
+    box.innerHTML = html;
   }
 
   function numInput(label, value, attrs) {

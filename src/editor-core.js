@@ -48,7 +48,21 @@
     return year + '년 ' + month + '월 ' + dday + '일';
   }
 
-  function cloneJSON(x) { return JSON.parse(JSON.stringify(x)); }
+  function publicReplacer(k, v) {
+    if (k && k.charCodeAt(0) === 95) return undefined;
+    return v;
+  }
+  function stringifyPublic(x, space) {
+    return JSON.stringify(x, publicReplacer, space);
+  }
+  function clonePublic(x) {
+    if (x === null || x === undefined) return x;
+    return JSON.parse(stringifyPublic(x));
+  }
+  function cloneJSON(x) { return clonePublic(x); }
+  function stringifyCanonical(x) {
+    return JSON.stringify(stripInternalKeys(x));
+  }
 
   var U64_MAX_TEXT = '18446744073709551615';
 
@@ -156,11 +170,28 @@
     }
   };
 
+  function emptySmallBaseline() {
+    return {
+      global: '{}',
+      world: '{}',
+      taiwu: '{}',
+      taiwuCombatSkills: '[]',
+      taiwuLifeSkills: '[]',
+      stackableItems: '[]'
+    };
+  }
+
   /* ---------- 세션 ---------- */
   function TaiwuEditorSession(arg) {
     var isCatalogLike = !!arg && typeof arg === 'object'
       && (arg.organizations || arg.features || arg.combatSkills)
       && !(arg.localParsed || arg.localSav || arg.local || arg.globalParsed || arg.globalSav || arg.global || arg.model);
+
+    this._baseSmall = emptySmallBaseline();
+    this._origChars = {};
+    this._origSkills = {};
+    this._origItems = {};
+    this._snapshotDirty = false;
 
     if (!arg || isCatalogLike) {
       this.bundle = null;
@@ -194,11 +225,67 @@
     this.localParsed = arg.localParsed || arg.local || null;
     this.model = Codec && Codec.decodeArchiveModel
       ? Codec.decodeArchiveModel(this.globalParsed, this.localParsed)
-      : cloneJSON(arg.model || {});
-    this.baselineJson = JSON.stringify(this.model);
-    this.modifiedLog = [];
+      : clonePublic(arg.model || {});
     this._ensureShape();
+    this._snapshotAllBaselines();
+    this.modifiedLog = [];
   }
+
+  TaiwuEditorSession.prototype._syncBaselineJson = function () {
+    this.baselineJson = JSON.stringify({
+      global: JSON.parse(this._baseSmall.global || '{}'),
+      world: JSON.parse(this._baseSmall.world || '{}'),
+      taiwu: JSON.parse(this._baseSmall.taiwu || '{}')
+    });
+  };
+
+  TaiwuEditorSession.prototype._snapshotGlobalBaseline = function () {
+    var g = (this.model && this.model.global) || {};
+    this._baseSmall.global = stringifyCanonical(g);
+    this._syncBaselineJson();
+  };
+
+  TaiwuEditorSession.prototype._snapshotLocalBaseline = function () {
+    var m = this.model || {};
+    this._baseSmall.world = stringifyCanonical(m.world || {});
+    this._baseSmall.taiwu = stringifyCanonical(m.taiwu || {});
+    this._baseSmall.taiwuCombatSkills = stringifyCanonical(m.taiwuCombatSkills || []);
+    this._baseSmall.taiwuLifeSkills = stringifyCanonical(m.taiwuLifeSkills || []);
+    this._baseSmall.stackableItems = stringifyCanonical(m.stackableItems || []);
+    this._origChars = {};
+    this._origSkills = {};
+    this._origItems = {};
+    this._snapshotDirty = false;
+    this._syncBaselineJson();
+  };
+
+  TaiwuEditorSession.prototype._snapshotAllBaselines = function () {
+    this._snapshotGlobalBaseline();
+    this._snapshotLocalBaseline();
+  };
+
+  TaiwuEditorSession.prototype._touchChar = function (ch) {
+    if (!ch) return;
+    var k = String(ch.id);
+    if (!Object.prototype.hasOwnProperty.call(this._origChars, k)) {
+      this._origChars[k] = stringifyCanonical(ch);
+    }
+  };
+
+  TaiwuEditorSession.prototype._touchSkill = function (charId, skillId, existing) {
+    var k = String(Number(charId)) + ':' + String(Number(skillId));
+    if (!Object.prototype.hasOwnProperty.call(this._origSkills, k)) {
+      this._origSkills[k] = existing ? stringifyCanonical(existing) : null;
+    }
+  };
+
+  TaiwuEditorSession.prototype._touchItem = function (index, item) {
+    if (!item) return;
+    var k = String(index);
+    if (!Object.prototype.hasOwnProperty.call(this._origItems, k)) {
+      this._origItems[k] = stringifyCanonical(item);
+    }
+  };
 
   TaiwuEditorSession.prototype.loadDemo = function () {
     var demo = Codec.createDemoSaveBundle();
@@ -240,7 +327,7 @@
     }
     this.model = Codec.decodeArchiveModel(this.globalParsed, this.localParsed);
     this._ensureShape();
-    this.baselineJson = JSON.stringify(this.model);
+    this._snapshotAllBaselines();
     this.modifiedLog = [];
     return this;
   };
@@ -261,17 +348,11 @@
       var decodedG = Codec.decodeArchiveModel(this.globalParsed, null);
       this.model.global = decodedG.global || {};
       this._ensureShape();
-      try {
-        var baseObj = JSON.parse(this.baselineJson || '{}');
-        baseObj.global = cloneJSON(this.model.global);
-        this.baselineJson = JSON.stringify(baseObj);
-      } catch (e) {
-        this.baselineJson = JSON.stringify(this.model);
-      }
+      this._snapshotGlobalBaseline();
     } else {
       this.model = Codec.decodeArchiveModel(this.globalParsed, null);
       this._ensureShape();
-      this.baselineJson = JSON.stringify(this.model);
+      this._snapshotAllBaselines();
       this.modifiedLog = [];
     }
     return this;
@@ -289,30 +370,22 @@
       throw new Error('슬롯 저장 파일(T1L) 형식이 아닙니다.');
     }
     var prevGlobalModel = (this.globalParsed && this.model && this.model.global)
-      ? cloneJSON(this.model.global)
+      ? clonePublic(this.model.global)
       : null;
-    var prevGlobalBase = null;
-    if (this.globalParsed && this.baselineJson) {
-      try { prevGlobalBase = JSON.parse(this.baselineJson).global || null; } catch (e) {}
-    }
+    var prevGlobalBase = this.globalParsed ? this._baseSmall.global : null;
     this.localParsed = parsedL;
     this.model = Codec.decodeArchiveModel(this.globalParsed, this.localParsed);
     if (prevGlobalModel) this.model.global = prevGlobalModel;
     this._ensureShape();
-    var nextBase = cloneJSON(this.model);
-    if (prevGlobalBase) nextBase.global = prevGlobalBase;
-    this.baselineJson = JSON.stringify(nextBase);
+    this._snapshotLocalBaseline();
+    if (prevGlobalBase !== null) {
+      this._baseSmall.global = prevGlobalBase;
+      this._syncBaselineJson();
+    } else {
+      this._snapshotGlobalBaseline();
+    }
     this.modifiedLog = [];
     return this;
-  };
-
-  TaiwuEditorSession.prototype._parseBaseline = function () {
-    try {
-      var parsed = JSON.parse(this.baselineJson || '{}');
-      return (parsed && typeof parsed === 'object') ? parsed : {};
-    } catch (e) {
-      return {};
-    }
   };
 
   TaiwuEditorSession.prototype._clearLocalDirtyFlags = function () {
@@ -321,7 +394,7 @@
     groups.forEach(function (group) {
       if (Array.isArray(group)) {
         group.forEach(function (item) {
-          if (item && typeof item === 'object') delete item._dirty;
+          if (item && typeof item === 'object') item._dirty = false;
         });
       }
     });
@@ -331,6 +404,11 @@
     this.globalParsed = null;
     if (!this.localParsed) {
       this.model = null;
+      this._baseSmall = emptySmallBaseline();
+      this._origChars = {};
+      this._origSkills = {};
+      this._origItems = {};
+      this._snapshotDirty = false;
       this.baselineJson = '{}';
       this.modifiedLog = [];
       return this;
@@ -338,25 +416,62 @@
     if (this.model) {
       this.model.global = { globalFlags: '0', ownedChickens: [], achievementsCount: 0, _dirty: false };
       this._ensureShape();
-      var baseObj = this._parseBaseline();
-      baseObj.global = cloneJSON(this.model.global);
-      this.baselineJson = JSON.stringify(baseObj);
+      this._snapshotGlobalBaseline();
     }
     return this;
   };
 
   TaiwuEditorSession.prototype.isGlobalDirty = function () {
     if (!this.globalParsed || !this.model) return false;
-    var base = this._parseBaseline();
-    return JSON.stringify(stripInternalKeys(this.model.global || {})) !== JSON.stringify(stripInternalKeys(base.global || {}));
+    return stringifyCanonical(this.model.global || {}) !== this._baseSmall.global;
   };
 
   TaiwuEditorSession.prototype.isLocalDirty = function () {
     if (!this.localParsed || !this.model) return false;
-    var base = this._parseBaseline();
-    var localNow = Object.assign({}, this.model, { global: null });
-    var localBase = Object.assign({}, base, { global: null });
-    return JSON.stringify(stripInternalKeys(localNow)) !== JSON.stringify(stripInternalKeys(localBase));
+    if (this._snapshotDirty) return true;
+    var m = this.model;
+    var b = this._baseSmall;
+    if (stringifyCanonical(m.world || {}) !== b.world) return true;
+    if (stringifyCanonical(m.taiwu || {}) !== b.taiwu) return true;
+    if (stringifyCanonical(m.taiwuCombatSkills || []) !== b.taiwuCombatSkills) return true;
+    if (stringifyCanonical(m.taiwuLifeSkills || []) !== b.taiwuLifeSkills) return true;
+    if (stringifyCanonical(m.stackableItems || []) !== b.stackableItems) return true;
+    var k;
+    for (k in this._origChars) {
+      if (!Object.prototype.hasOwnProperty.call(this._origChars, k)) continue;
+      var ch = this._findChar(k);
+      if (!ch || stringifyCanonical(ch) !== this._origChars[k]) return true;
+    }
+    for (k in this._origSkills) {
+      if (!Object.prototype.hasOwnProperty.call(this._origSkills, k)) continue;
+      var parts = k.split(':');
+      var cid = Number(parts[0]), sid = Number(parts[1]);
+      var sk = m.combatSkills.find(function (s) { return Number(s.charId) === cid && Number(s.skillId) === sid; });
+      if (this._origSkills[k] === null) {
+        if (sk) return true;
+      } else if (!sk || stringifyCanonical(sk) !== this._origSkills[k]) {
+        return true;
+      }
+    }
+    for (k in this._origItems) {
+      if (!Object.prototype.hasOwnProperty.call(this._origItems, k)) continue;
+      var it = m.objectItems[Number(k)];
+      if (!it || stringifyCanonical(it) !== this._origItems[k]) return true;
+    }
+    var ci, si, oi;
+    for (ci = 0; ci < m.characters.length; ci++) {
+      var curCh = m.characters[ci];
+      if (curCh && curCh._dirty === true && !Object.prototype.hasOwnProperty.call(this._origChars, String(curCh.id))) return true;
+    }
+    for (si = 0; si < m.combatSkills.length; si++) {
+      var curSk = m.combatSkills[si];
+      if (curSk && curSk._dirty === true && !Object.prototype.hasOwnProperty.call(this._origSkills, String(curSk.charId) + ':' + String(curSk.skillId))) return true;
+    }
+    for (oi = 0; oi < m.objectItems.length; oi++) {
+      var curIt = m.objectItems[oi];
+      if (curIt && curIt._dirty === true && !Object.prototype.hasOwnProperty.call(this._origItems, String(oi))) return true;
+    }
+    return false;
   };
 
   TaiwuEditorSession.prototype.exportLocalBuffer = function () {
@@ -370,12 +485,7 @@
     );
     var localSav = Codec.serializeArchive(this.localParsed);
     this._clearLocalDirtyFlags();
-    var prevBase = this._parseBaseline();
-    var nextBase = cloneJSON(this.model);
-    if (this.globalParsed && prevBase && prevBase.global) {
-      nextBase.global = prevBase.global;
-    }
-    this.baselineJson = JSON.stringify(nextBase);
+    this._snapshotLocalBaseline();
     return localSav;
   };
 
@@ -388,9 +498,7 @@
     if (this.model.global && typeof this.model.global === 'object') {
       this.model.global._dirty = false;
     }
-    var nextBase = this._parseBaseline();
-    nextBase.global = cloneJSON(this.model.global);
-    this.baselineJson = JSON.stringify(nextBase);
+    this._snapshotGlobalBaseline();
     return globalSav;
   };
 
@@ -415,13 +523,53 @@
     if (this.model.global && typeof this.model.global === 'object') {
       this.model.global._dirty = false;
     }
-    this.baselineJson = JSON.stringify(this.model);
+    this._snapshotAllBaselines();
     return { globalSav: globalSav, localSav: localSav };
   };
 
   TaiwuEditorSession.prototype.exportJsonSnapshot = function () {
-    return JSON.stringify(this.model || {}, null, 2);
+    return stringifyPublic(this.model || {}, 2);
   };
+
+  function mergePublicFields(dst, src, skipKeys) {
+    if (!dst || !src || typeof src !== 'object') return;
+    var keys = Object.keys(src);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k.charCodeAt(0) === 95) continue;
+      if (skipKeys && skipKeys[k]) continue;
+      dst[k] = clonePublic(src[k]);
+    }
+  }
+
+  function mergeSkillArrayById(existingArr, incomingArr) {
+    var byId = Object.create(null);
+    var i, rec, prev, merged;
+    if (Array.isArray(existingArr)) {
+      for (i = 0; i < existingArr.length; i++) {
+        rec = existingArr[i];
+        if (rec && rec.skillId != null) byId[String(rec.skillId)] = rec;
+      }
+    }
+    var out = [];
+    for (i = 0; i < incomingArr.length; i++) {
+      rec = incomingArr[i];
+      if (!rec || typeof rec !== 'object') continue;
+      prev = rec.skillId != null ? byId[String(rec.skillId)] : null;
+      if (prev) {
+        merged = {};
+        Object.keys(prev).forEach(function (k) {
+          if (k.charCodeAt(0) === 95) merged[k] = prev[k];
+        });
+        mergePublicFields(merged, prev);
+        mergePublicFields(merged, rec);
+        out.push(merged);
+      } else {
+        out.push(clonePublic(rec));
+      }
+    }
+    return out;
+  }
 
   TaiwuEditorSession.prototype.importJsonSnapshot = function (text) {
     var parsed = typeof text === 'string' ? JSON.parse(text) : text;
@@ -429,9 +577,94 @@
       throw new Error('JSON 형식이 올바르지 않습니다.');
     }
     if (this.model && typeof this.model === 'object') {
-      Object.assign(this.model, parsed);
+      if (parsed.global && typeof parsed.global === 'object') mergePublicFields(this.model.global, parsed.global);
+      if (parsed.world && typeof parsed.world === 'object') mergePublicFields(this.model.world, parsed.world);
+      if (parsed.taiwu && typeof parsed.taiwu === 'object') {
+        mergePublicFields(this.model.taiwu, parsed.taiwu, { taiwuCombatSkills: 1, taiwuLifeSkills: 1 });
+      }
+      var inCombatSkills = Array.isArray(parsed.taiwuCombatSkills)
+        ? parsed.taiwuCombatSkills
+        : (parsed.taiwu && Array.isArray(parsed.taiwu.taiwuCombatSkills) ? parsed.taiwu.taiwuCombatSkills : null);
+      if (inCombatSkills) {
+        this.model.taiwuCombatSkills = mergeSkillArrayById(this.model.taiwuCombatSkills, inCombatSkills);
+        if (this.model.taiwu) this.model.taiwu.taiwuCombatSkills = this.model.taiwuCombatSkills;
+      }
+      var inLifeSkills = Array.isArray(parsed.taiwuLifeSkills)
+        ? parsed.taiwuLifeSkills
+        : (parsed.taiwu && Array.isArray(parsed.taiwu.taiwuLifeSkills) ? parsed.taiwu.taiwuLifeSkills : null);
+      if (inLifeSkills) {
+        this.model.taiwuLifeSkills = mergeSkillArrayById(this.model.taiwuLifeSkills, inLifeSkills);
+        if (this.model.taiwu) this.model.taiwu.taiwuLifeSkills = this.model.taiwuLifeSkills;
+      }
+      if (Array.isArray(parsed.stackableItems)) this.model.stackableItems = clonePublic(parsed.stackableItems);
+      if (Array.isArray(parsed.characters) && Array.isArray(this.model.characters)) {
+        var charById = Object.create(null);
+        for (var ci = 0; ci < this.model.characters.length; ci++) {
+          charById[String(this.model.characters[ci].id)] = this.model.characters[ci];
+        }
+        for (var cj = 0; cj < parsed.characters.length; cj++) {
+          var srcCh = parsed.characters[cj];
+          if (!srcCh || srcCh.id == null) continue;
+          var dstCh = charById[String(srcCh.id)];
+          if (dstCh) {
+            if (stringifyCanonical(dstCh) !== stringifyCanonical(srcCh)) {
+              var chSkip = {};
+              if (dstCh._tailFrames) {
+                if (dstCh._tailFrames[17] !== undefined && !Array.isArray(dstCh.featureIds)) chSkip.featureIds = 1;
+                if (dstCh._tailFrames[29] !== undefined && !Array.isArray(dstCh.learnedLifeSkills)) chSkip.learnedLifeSkills = 1;
+                if (dstCh._tailFrames[40] !== undefined && !Array.isArray(dstCh.potentialFeatureIds)) chSkip.potentialFeatureIds = 1;
+                if (dstCh._tailFrames[57] !== undefined && !Array.isArray(dstCh.inventory)) chSkip.inventory = 1;
+                if (dstCh._tailFrames[59] !== undefined && !Array.isArray(dstCh.learnedCombatSkills)) chSkip.learnedCombatSkills = 1;
+              }
+              this._touchChar(dstCh);
+              mergePublicFields(dstCh, srcCh, chSkip);
+              dstCh._dirty = true;
+            }
+          }
+        }
+      }
+      if (Array.isArray(parsed.combatSkills) && Array.isArray(this.model.combatSkills)) {
+        var skByKey = Object.create(null);
+        for (var si = 0; si < this.model.combatSkills.length; si++) {
+          var s0 = this.model.combatSkills[si];
+          skByKey[String(s0.charId) + ':' + String(s0.skillId)] = s0;
+        }
+        for (var sj = 0; sj < parsed.combatSkills.length; sj++) {
+          var srcSk = parsed.combatSkills[sj];
+          if (!srcSk || srcSk.charId == null || srcSk.skillId == null) continue;
+          var sKey = String(srcSk.charId) + ':' + String(srcSk.skillId);
+          var dstSk = skByKey[sKey];
+          if (!dstSk) {
+            var createdSk = this.updateCombatSkill(srcSk.charId, srcSk.skillId, clonePublic(srcSk));
+            skByKey[sKey] = createdSk;
+          } else if (stringifyCanonical(dstSk) !== stringifyCanonical(srcSk)) {
+            this._touchSkill(dstSk.charId, dstSk.skillId, dstSk);
+            mergePublicFields(dstSk, srcSk);
+            dstSk._dirty = true;
+          }
+        }
+      }
+      if (Array.isArray(parsed.objectItems) && Array.isArray(this.model.objectItems)) {
+        var itByKey = Object.create(null);
+        for (var oi = 0; oi < this.model.objectItems.length; oi++) {
+          var o0 = this.model.objectItems[oi];
+          itByKey[String(o0.categoryId) + ':' + String(o0.id)] = { item: o0, idx: oi };
+        }
+        for (var oj = 0; oj < parsed.objectItems.length; oj++) {
+          var srcIt = parsed.objectItems[oj];
+          if (!srcIt || srcIt.categoryId == null || srcIt.id == null) continue;
+          var entry = itByKey[String(srcIt.categoryId) + ':' + String(srcIt.id)];
+          if (entry && stringifyCanonical(entry.item) !== stringifyCanonical(srcIt)) {
+            this._touchItem(entry.idx, entry.item);
+            mergePublicFields(entry.item, srcIt);
+            entry.item._dirty = true;
+          }
+        }
+      }
+      this._snapshotDirty = true;
     } else {
-      this.model = cloneJSON(parsed);
+      this.model = clonePublic(parsed);
+      this._snapshotDirty = true;
     }
     this._ensureShape();
     return this;
@@ -523,7 +756,8 @@
     var villageId = this.model.taiwu && typeof this.model.taiwu.taiwuVillageSettlementId === 'number'
       ? this.model.taiwu.taiwuVillageSettlementId : null;
 
-    var out = [];
+    var heroRows = [];
+    var otherRows = [];
     for (var i = 0; i < this.model.characters.length; i++) {
       var c = this.model.characters[i];
       var displayName = this._charDisplayName(c);
@@ -532,11 +766,12 @@
         var sid = c.orgInfo ? c.orgInfo.settlementId : null;
         if (sid !== villageId) continue;
       }
-      out.push({
+      var isHero = Number(c.id) === heroId;
+      var row = {
         id: c.id,
         templateId: c.templateId,
         name: displayName,
-        isHero: Number(c.id) === heroId,
+        isHero: isHero,
         genderText: GENDER[String(c.gender)] || '미상',
         actualAge: c.actualAge,
         currAge: c.currAge,
@@ -547,9 +782,11 @@
         maxHealth: (c.baseMaxHealth || 0) + (c.extraNeili || 0),
         orgName: this._orgName(c),
         _dirty: !!c._dirty
-      });
+      };
+      if (isHero) heroRows.push(row);
+      else otherRows.push(row);
     }
-    return out;
+    return heroRows.concat(otherRows);
   };
 
   TaiwuEditorSession.prototype._charDisplayName = function (c) {
@@ -659,6 +896,12 @@
   /* ---------- 변경 표시 ---------- */
   function markChar(ch) { if (ch) ch._dirty = true; }
 
+  function assertEditableCharTailField(ch, fid, prop, label) {
+    if (ch && ch._tailFrames && ch._tailFrames[fid] !== undefined && !Array.isArray(ch[prop])) {
+      throw new Error((label || prop || String(fid)) + ' 필드는 해석할 수 없는 원본 바이트 형식이므로 손상 방지를 위해 수정할 수 없습니다.');
+    }
+  }
+
   /* ---------- 월드/태오/글로벌 수정 ---------- */
   TaiwuEditorSession.prototype.updateWorld = function (patch) {
     Object.assign(this.model.world, patch || {});
@@ -715,6 +958,7 @@
   TaiwuEditorSession.prototype.updateCharacter = function (charId, patch) {
     var ch = this._findChar(charId);
     if (!ch) return null;
+    this._touchChar(ch);
     if (patch && typeof patch === 'object') {
       Object.keys(patch).forEach(function (k) {
         if (k === 'id' || k === '_dirty') return;
@@ -728,6 +972,7 @@
   TaiwuEditorSession.prototype.healCharacter = function (charId) {
     var ch = this._findChar(charId);
     if (!ch) return null;
+    this._touchChar(ch);
     var injLen = (Array.isArray(ch.injuries) && ch.injuries.length > 0) ? ch.injuries.length : 16;
     ch.injuries = new Array(injLen).fill(0);
     ch.poisoned = new Array(6).fill(0);
@@ -741,6 +986,8 @@
   TaiwuEditorSession.prototype.addCharacterFeature = function (charId, featureId) {
     var ch = this._findChar(charId);
     if (!ch) return null;
+    assertEditableCharTailField(ch, 17, 'featureIds', '특성');
+    this._touchChar(ch);
     if (!Array.isArray(ch.featureIds)) ch.featureIds = [];
     var fid = Number(featureId);
     if (ch.featureIds.indexOf(fid) < 0) ch.featureIds.push(fid);
@@ -751,6 +998,8 @@
   TaiwuEditorSession.prototype.removeCharacterFeature = function (charId, featureId) {
     var ch = this._findChar(charId);
     if (!ch) return null;
+    assertEditableCharTailField(ch, 17, 'featureIds', '특성');
+    this._touchChar(ch);
     var fid = Number(featureId);
     if (Array.isArray(ch.featureIds)) {
       ch.featureIds = ch.featureIds.filter(function (v) { return Number(v) !== fid; });
@@ -763,6 +1012,8 @@
   TaiwuEditorSession.prototype.addInventoryItem = function (charId, itemOrType, templateId, amount) {
     var ch = this._findChar(charId);
     if (!ch) return null;
+    assertEditableCharTailField(ch, 57, 'inventory', '소지품');
+    this._touchChar(ch);
     if (!Array.isArray(ch.inventory)) ch.inventory = [];
     var item = (itemOrType && typeof itemOrType === 'object')
       ? itemOrType
@@ -782,9 +1033,12 @@
 
   TaiwuEditorSession.prototype.updateInventoryItemAmount = function (charId, invItemId, amount) {
     var ch = this._findChar(charId);
-    if (!ch || !Array.isArray(ch.inventory)) return null;
+    if (!ch) return null;
+    assertEditableCharTailField(ch, 57, 'inventory', '소지품');
+    if (!Array.isArray(ch.inventory)) return null;
     var it = ch.inventory.find(function (x) { return Number(x.id) === Number(invItemId); });
     if (!it) return null;
+    this._touchChar(ch);
     it.amount = Math.max(0, Number(amount) || 0);
     markChar(ch);
     return it;
@@ -792,7 +1046,10 @@
 
   TaiwuEditorSession.prototype.removeInventoryItem = function (charId, invItemId) {
     var ch = this._findChar(charId);
-    if (!ch || !Array.isArray(ch.inventory)) return null;
+    if (!ch) return null;
+    assertEditableCharTailField(ch, 57, 'inventory', '소지품');
+    if (!Array.isArray(ch.inventory)) return null;
+    this._touchChar(ch);
     ch.inventory = ch.inventory.filter(function (x) { return Number(x.id) !== Number(invItemId); });
     markChar(ch);
     return ch.inventory;
@@ -800,7 +1057,10 @@
 
   TaiwuEditorSession.prototype.updateInventoryItemByIndex = function (charId, idx, amount) {
     var ch = this._findChar(charId);
-    if (!ch || !Array.isArray(ch.inventory) || !ch.inventory[idx]) return null;
+    if (!ch) return null;
+    assertEditableCharTailField(ch, 57, 'inventory', '소지품');
+    if (!Array.isArray(ch.inventory) || !ch.inventory[idx]) return null;
+    this._touchChar(ch);
     ch.inventory[idx].amount = Math.max(0, Number(amount) || 0);
     markChar(ch);
     return ch.inventory[idx];
@@ -808,7 +1068,10 @@
 
   TaiwuEditorSession.prototype.removeInventoryItemByIndex = function (charId, idx) {
     var ch = this._findChar(charId);
-    if (!ch || !Array.isArray(ch.inventory) || idx < 0 || idx >= ch.inventory.length) return null;
+    if (!ch) return null;
+    assertEditableCharTailField(ch, 57, 'inventory', '소지품');
+    if (!Array.isArray(ch.inventory) || idx < 0 || idx >= ch.inventory.length) return null;
+    this._touchChar(ch);
     ch.inventory.splice(idx, 1);
     markChar(ch);
     return ch.inventory;
@@ -817,6 +1080,8 @@
   TaiwuEditorSession.prototype.updateCharacterLifeSkill = function (charId, skillId, readingState) {
     var ch = this._findChar(charId);
     if (!ch) return null;
+    assertEditableCharTailField(ch, 29, 'learnedLifeSkills', '생활 기예');
+    this._touchChar(ch);
     if (!Array.isArray(ch.learnedLifeSkills)) ch.learnedLifeSkills = [];
     var rec = ch.learnedLifeSkills.find(function (x) { return Number(x.skillId) === Number(skillId); });
     if (!rec) {
@@ -834,12 +1099,13 @@
     var rec = this.model.combatSkills.find(function (s) {
       return Number(s.charId) === Number(charId) && Number(s.skillId) === Number(skillId);
     });
+    this._touchSkill(charId, skillId, rec || null);
     if (!rec) {
       rec = {
         charId: Number(charId), skillId: Number(skillId),
         readingState: 0, activationState: 0,
         forcedBreakoutStepsCount: 0, breakoutStepsCount: 0,
-        innerRatio: 0, obtainedNeili: 0, revoked: 0, specialEffectId: 0, _dirty: true
+        innerRatio: 0, obtainedNeili: 0, revoked: 0, specialEffectId: '0', _dirty: true
       };
       this.model.combatSkills.push(rec);
     }
@@ -883,6 +1149,7 @@
   TaiwuEditorSession.prototype.updateObjectItemDurability = function (index, maxDur, currDur) {
     var o = this.model.objectItems[index];
     if (!o) return null;
+    this._touchItem(index, o);
     if (maxDur !== undefined) o.maxDurability = Math.max(0, Number(maxDur) || 0);
     if (currDur !== undefined) o.currDurability = Math.max(0, Number(currDur) || 0);
     o._dirty = true;
@@ -898,6 +1165,7 @@
 
     if (presetId === 'hero_max_stats') {
       if (!ch) return { ok: false, message: '대상 캐릭터를 찾을수없습니다' };
+      this._touchChar(ch);
       ch.baseMainAttributes = [9999, 9999, 9999, 9999, 9999, 9999];
       ch.currMainAttributes = [9999, 9999, 9999, 9999, 9999, 9999];
       ch.baseLifeSkillQual = new Array(16).fill(9999);
@@ -909,6 +1177,7 @@
       markChar(ch); touched++;
     } else if (presetId === 'heal_cleanse') {
       if (!ch) return { ok: false, message: '대상 캐릭터를 찾을수없습니다' };
+      this._touchChar(ch);
       ch.injuries = new Array(16).fill(0);
       ch.poisoned = new Array(6).fill(0);
       ch.disorderOfQi = 0;
@@ -917,6 +1186,7 @@
       markChar(ch); touched++;
     } else if (presetId === 'resources_abundant') {
       if (!ch) return { ok: false, message: '대상 캐릭터를 찾을수없습니다' };
+      this._touchChar(ch);
       ch.resources = [999999, 999999, 999999, 999999, 999999, 999999, 999999, 999999];
       if (!this.model.taiwu) this.model.taiwu = {};
       this.model.taiwu.legacyPoint = 999999;
@@ -924,6 +1194,9 @@
       markChar(ch); touched++;
     } else if (presetId === 'skills_complete') {
       if (!ch) return { ok: false, message: '대상 캐릭터를 찾을수없습니다' };
+      assertEditableCharTailField(ch, 59, 'learnedCombatSkills', '전투 무공');
+      assertEditableCharTailField(ch, 29, 'learnedLifeSkills', '생활 기예');
+      this._touchChar(ch);
       ch.baseLifeSkillQual = new Array(16).fill(9999);
       ch.baseCombatSkillQual = new Array(14).fill(9999);
       if (!Array.isArray(ch.learnedCombatSkills)) ch.learnedCombatSkills = [];
@@ -954,54 +1227,74 @@
 
   /* ---------- 변경 비교 ---------- */
   TaiwuEditorSession.prototype.computeDiff = function () {
-    var before = JSON.parse(this.baselineJson);
-    var after = cloneJSON(this.model);
+    if (!this.model) return [];
+    var m = this.model;
+    var b = this._baseSmall || emptySmallBaseline();
     var self = this;
     var diffs = [];
 
-    function walk(a, b, path, category, label) {
-      if (a === b) return;
+    function walk(a, a2, path, category, label) {
+      if (a === a2) return;
       var ta = Object.prototype.toString.call(a);
-      var tb = Object.prototype.toString.call(b);
-      if (ta !== tb) { diffs.push({ category: category, target: path, label: label, before: a, after: b }); return; }
-      if (a === null || b === null || typeof a !== 'object') {
-        if (a !== b) diffs.push({ category: category, target: path, label: label, before: a, after: b });
+      var tb = Object.prototype.toString.call(a2);
+      if (ta !== tb) { diffs.push({ category: category, target: path, label: label, before: a, after: a2 }); return; }
+      if (a === null || a2 === null || typeof a !== 'object') {
+        if (a !== a2) diffs.push({ category: category, target: path, label: label, before: a, after: a2 });
         return;
       }
       if (Array.isArray(a)) {
-        var len = Math.max(a.length, b.length);
+        var len = Math.max(a.length, a2.length);
         for (var i = 0; i < len; i++) {
-          walk(a[i], b[i], path + '[' + i + ']', category, label + ' ' + i);
+          walk(a[i], a2[i], path + '[' + i + ']', category, label + ' ' + i);
         }
         return;
       }
       var keys = {};
       Object.keys(a).forEach(function (k) { keys[k] = 1; });
-      Object.keys(b).forEach(function (k) { keys[k] = 1; });
+      Object.keys(a2).forEach(function (k) { keys[k] = 1; });
       Object.keys(keys).forEach(function (k) {
         if (k.charAt(0) === '_') return;
-        walk(a[k], b[k], path + '.' + k, category, label + '.' + k);
+        walk(a[k], a2[k], path + '.' + k, category, label + '.' + k);
       });
     }
 
-    walk(before.global, after.global, 'global', '계정 공용 기록', '계정 공용 기록');
-    walk(before.world, after.world, 'world', '월드', '월드');
-    walk(before.taiwu, after.taiwu, 'taiwu', '태오', '태오');
-
-    if (Array.isArray(before.characters) && Array.isArray(after.characters)) {
-      for (var i = 0; i < after.characters.length; i++) {
-        var cb = before.characters[i] || {};
-        var ca = after.characters[i];
-        var nm = self._charDisplayName(ca);
-        walk(cb, ca, 'characters[' + ca.id + ']', '캐릭터', nm);
-      }
+    function parseSafe(str, def) {
+      try { return JSON.parse(str); } catch (e) { return def; }
     }
 
-    walk(before.combatSkills, after.combatSkills, 'combatSkills', '무공', '무공');
-    walk(before.taiwuCombatSkills, after.taiwuCombatSkills, 'taiwuCombatSkills', '태오 무공', '태오 무공');
-    walk(before.taiwuLifeSkills, after.taiwuLifeSkills, 'taiwuLifeSkills', '태오 생활', '태오 생활');
-    walk(before.stackableItems, after.stackableItems, 'stackableItems', '겹침 물품', '겹침 물품');
-    walk(before.objectItems, after.objectItems, 'objectItems', '오브젝트', '오브젝트');
+    walk(parseSafe(b.global, {}), clonePublic(m.global || {}), 'global', '계정 공용 기록', '계정 공용 기록');
+    walk(parseSafe(b.world, {}), clonePublic(m.world || {}), 'world', '월드', '월드');
+    walk(parseSafe(b.taiwu, {}), clonePublic(m.taiwu || {}), 'taiwu', '태오', '태오');
+
+    var k;
+    for (k in this._origChars) {
+      if (!Object.prototype.hasOwnProperty.call(this._origChars, k)) continue;
+      var cb = parseSafe(this._origChars[k], {});
+      var ca = this._findChar(k);
+      if (!ca) continue;
+      var nm = self._charDisplayName(ca);
+      walk(cb, clonePublic(ca), 'characters[' + ca.id + ']', '캐릭터', nm);
+    }
+
+    for (k in this._origSkills) {
+      if (!Object.prototype.hasOwnProperty.call(this._origSkills, k)) continue;
+      var parts = k.split(':');
+      var cid = Number(parts[0]), sid = Number(parts[1]);
+      var sb = this._origSkills[k] === null ? null : parseSafe(this._origSkills[k], {});
+      var sa = m.combatSkills.find(function (s) { return Number(s.charId) === cid && Number(s.skillId) === sid; });
+      walk(sb, sa ? clonePublic(sa) : null, 'combatSkills[' + k + ']', '무공', '무공 ' + k);
+    }
+
+    walk(parseSafe(b.taiwuCombatSkills, []), clonePublic(m.taiwuCombatSkills || []), 'taiwuCombatSkills', '태오 무공', '태오 무공');
+    walk(parseSafe(b.taiwuLifeSkills, []), clonePublic(m.taiwuLifeSkills || []), 'taiwuLifeSkills', '태오 생활', '태오 생활');
+    walk(parseSafe(b.stackableItems, []), clonePublic(m.stackableItems || []), 'stackableItems', '겹침 물품', '겹침 물품');
+
+    for (k in this._origItems) {
+      if (!Object.prototype.hasOwnProperty.call(this._origItems, k)) continue;
+      var ib = parseSafe(this._origItems[k], {});
+      var ia = m.objectItems[Number(k)];
+      walk(ib, ia ? clonePublic(ia) : null, 'objectItems[' + k + ']', '오브젝트', '오브젝트 ' + k);
+    }
 
     return diffs;
   };

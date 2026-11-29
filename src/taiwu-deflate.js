@@ -123,6 +123,10 @@
     return this.readU64BigInt().toString(10);
   };
 
+  ByteReader.prototype.readI64Str = function () {
+    return BigInt.asIntN(64, this.readU64BigInt()).toString(10);
+  };
+
   ByteReader.prototype.readI64 = function () {
     var v = this.readU64BigInt();
     var signed = BigInt.asIntN(64, v);

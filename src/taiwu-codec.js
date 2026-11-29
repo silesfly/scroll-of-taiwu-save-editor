@@ -165,9 +165,6 @@
   }
   function encodeInventory(inv) {
     var items = Array.isArray(inv) ? inv : (inv && Array.isArray(inv.items) ? inv.items : []);
-    if (items.length === 0) {
-      var w0 = new Writer(); w0.i32(0); return w0.finish();
-    }
     var w = new Writer();
     w.i32(4 + items.length * 12);
     w.i32(items.length);
@@ -247,8 +244,8 @@
       favorabilityChange: rv(37, 'u8', 0),
       enemyPracticeLevel: rv(38, 'u8', 0),
       loopingDifficulty: rv(39, 'u8', 0),
-      readingDifficulty: rv(40, 'u8', 0),
-      breakoutDifficulty: rv(41, 'u8', 0),
+      breakoutDifficulty: rv(40, 'u8', 0),
+      readingDifficulty: rv(41, 'u8', 0),
       lootYield: rv(42, 'i16', 0),
       taiwuSurname: wi.taiwuSurname || '',
       taiwuGivenName: wi.taiwuGivenName || '',
@@ -311,8 +308,10 @@
         var sz = r.i32();
         if (sz < 5) { if (sz > 0) r.skip(sz); continue; }
         var rp = []; for (var j = 0; j < 5; j++) rp.push(r.u8());
-        if (sz > 5) r.skip(sz - 5);
-        out.push({ skillId: skillId, readingProgress: rp });
+        var extraTail = sz > 5 ? r.bytes(sz - 5) : new Uint8Array(0);
+        var rec = { skillId: skillId, readingProgress: rp };
+        if (extraTail.length > 0) rec._extraTail = extraTail;
+        out.push(rec);
       }
     } catch (e) {}
     return out;
@@ -321,8 +320,11 @@
     var w = new Writer(); arr = arr || []; w.i32(arr.length);
     for (var i = 0; i < arr.length; i++) {
       var s = arr[i] || {}; var rp = s.readingProgress || [];
-      w.i16(s.skillId || 0); w.i32(5);
+      var extra = s._extraTail && s._extraTail.length ? asU8(s._extraTail) : null;
+      var extraLen = extra ? extra.length : 0;
+      w.i16(s.skillId || 0); w.i32(5 + extraLen);
       for (var j = 0; j < 5; j++) w.u8(rp[j] || 0);
+      if (extraLen > 0) w.bytes(extra);
     }
     return w.finish();
   }
@@ -341,9 +343,9 @@
       cricketLuckPoint: rv(2, 'i32', 0),
       buildingSpaceExtraAdd: rv(11, 'i32', 0),
       legacyPoint: rv(35, 'i32', 0),
-      babyBonusMainAttributes: readFixedInts(raw(26) || new Uint8Array(0), 6, 'i16'),
-      babyBonusLifeSkillQualifications: readFixedInts(raw(27) || new Uint8Array(0), 16, 'i16'),
-      babyBonusCombatSkillQualifications: readFixedInts(raw(28) || new Uint8Array(0), 14, 'i16'),
+      babyBonusMainAttributes: rv(26, 'i16', 0),
+      babyBonusLifeSkillQualifications: rv(27, 'i16', 0),
+      babyBonusCombatSkillQualifications: rv(28, 'i16', 0),
       taiwuVillageSettlementId: rv(52, 'i16', 0),
       taiwuCombatSkills: decodeTaiwuCombatSkills(raw(13)),
       taiwuLifeSkills: decodeTaiwuLifeSkills(raw(14)),
@@ -352,9 +354,6 @@
       warehouse: decodeInventory(raw(91)),
       _dirty: false
     };
-    if (model.babyBonusMainAttributes.length < 6) while (model.babyBonusMainAttributes.length < 6) model.babyBonusMainAttributes.push(0);
-    if (model.babyBonusLifeSkillQualifications.length < 16) while (model.babyBonusLifeSkillQualifications.length < 16) model.babyBonusLifeSkillQualifications.push(0);
-    if (model.babyBonusCombatSkillQualifications.length < 14) while (model.babyBonusCombatSkillQualifications.length < 14) model.babyBonusCombatSkillQualifications.push(0);
     return model;
   }
 
@@ -412,60 +411,65 @@
   }
 
   function decodeCharTail(raw, col) {
-    var out = { _tailOrder: [], _rawTails: {} }; raw = asU8(raw);
-    var fixedN = col && typeof col.fixedSizes === 'object' ? col.fixedSizes.length : 0;
-    var ids = col && col.fieldIds ? col.fieldIds.slice(fixedN) : [];
-    var r = new Reader(raw); r.offset = col ? col.fixedSum : 0;
-    var remainingRaw = raw.slice(r.offset);
-    out._origTailBytes = remainingRaw;
+    var out = { _tailOrder: [], _tailFrames: {} };
+    raw = asU8(raw);
+    var fixedN = col && Array.isArray(col.fixedSizes) ? col.fixedSizes.length : 0;
+    var ids = col && Array.isArray(col.fieldIds) ? col.fieldIds.slice(fixedN) : [];
+    var r = new Reader(raw);
+    r.offset = col ? col.fixedSum : 0;
+    out._origTailBytes = raw.slice(r.offset);
     for (var i = 0; i < ids.length; i++) {
-      var fid = ids[i]; out._tailOrder.push(fid);
+      var fid = ids[i];
+      var frameStart = r.offset;
       try {
-        if (fid === 17 || fid === 40 || fid === 59) {
-          var n1 = r.u16(), a1 = [];
-          for (var j = 0; j < n1; j++) a1.push(r.i16());
-          if (fid === 17) out.featureIds = a1;
-          else if (fid === 40) out.potentialFeatureIds = a1;
-          else out.learnedCombatSkills = a1;
-        } else if (fid === 29) {
-          var n29 = r.u16(), a29 = [];
-          for (var k = 0; k < n29; k++) {
-            var sId = r.i16(), rs = r.u8(), pad = r.u8();
-            a29.push({ skillId: sId, readingState: rs, pad: pad, rawBytes: new Uint8Array([sId & 255, (sId >> 8) & 255, rs, pad]) });
-          }
-          out.learnedLifeSkills = a29;
-        } else if (fid === 39) {
-          var len39 = r.i32(); out.avatarRaw = r.bytes(len39);
-        } else if (fid === 41) {
-          var n41 = r.u16(), a41 = [];
-          for (var k41 = 0; k41 < n41; k41++) a41.push(r.bytes(8));
-          out.fameActionRecordsRaw = a41;
-        } else if (fid === 57) {
-          var wrapSz = r.i32();
-          if (wrapSz > 0) {
-            var cnt57 = r.i32(), items = [];
-            for (var i57 = 0; i57 < cnt57; i57++) {
-              items.push({ itemType: r.i8(), modState: r.u8(), templateId: r.i16(), id: r.i32(), amount: r.i32() });
-            }
-            out.inventory = items;
-          } else out.inventory = [];
-        } else if (fid === 62) {
-          var n62 = r.u16(), a62 = [];
-          for (var k62 = 0; k62 < n62; k62++) a62.push(r.bytes(4));
-          out.skillQualBonusesRaw = a62;
-        } else if (fid === 71) {
-          var n71 = r.u16(), a71 = [];
-          for (var k71 = 0; k71 < n71; k71++) a71.push(r.bytes(16));
-          out.npcTravelTargetsRaw = a71;
-        } else if (fid === 74) {
-          var len74 = r.u16(); out.wugKingDriveDataExRaw = r.bytes(len74);
-        } else {
-          var rest = raw.slice(r.offset);
-          out._rawTails[fid] = rest;
+        var sz = r.i32();
+        if (sz < 0 || sz > r.left()) {
+          out._tailOverflow = raw.slice(frameStart);
           break;
         }
+        var body = r.bytes(sz);
+        out._tailFrames[fid] = body;
+        out._tailOrder.push(fid);
+        var br = new Reader(body);
+        if (fid === 17 || fid === 40 || fid === 59) {
+          if (sz >= 2) {
+            var n1 = br.u16();
+            if (2 + n1 * 2 === sz) {
+              var a1 = [];
+              for (var j = 0; j < n1; j++) a1.push(br.i16());
+              if (fid === 17) out.featureIds = a1;
+              else if (fid === 40) out.potentialFeatureIds = a1;
+              else out.learnedCombatSkills = a1;
+            }
+          }
+        } else if (fid === 29) {
+          if (sz >= 2) {
+            var n29 = br.u16();
+            if (2 + n29 * 4 === sz) {
+              var a29 = [];
+              for (var k = 0; k < n29; k++) {
+                var sId = br.i16(), rs = br.u8(), pad = br.u8();
+                a29.push({ skillId: sId, readingState: rs, pad: pad });
+              }
+              out.learnedLifeSkills = a29;
+            }
+          }
+        } else if (fid === 39) {
+          out.avatarRaw = body;
+        } else if (fid === 57) {
+          if (sz >= 4) {
+            var cnt57 = br.i32();
+            if (cnt57 >= 0 && cnt57 <= 1000000 && 4 + cnt57 * 12 === sz) {
+              var items = [];
+              for (var i57 = 0; i57 < cnt57; i57++) {
+                items.push({ itemType: br.i8(), modState: br.u8(), templateId: br.i16(), id: br.i32(), amount: br.i32() });
+              }
+              out.inventory = items;
+            }
+          }
+        }
       } catch (e) {
-        out._rawTails[fid] = remainingRaw.slice(Math.max(0, r.offset - (col ? col.fixedSum : 0)));
+        out._tailOverflow = raw.slice(frameStart);
         break;
       }
     }
@@ -484,7 +488,7 @@
       var item = items[i] || {}, objBytes = asU8(item.objBytes);
       if (!objBytes || objBytes.length < col.fixedSum) continue;
       var fixedRaw = objBytes.slice(0, col.fixedSum);
-      var ch = { _fixedRaw: fixedRaw, _origObjBytes: objBytes, _col: col, _dirty: false, _keyBytes: asU8(item.keyBytes) };
+      var ch = { _fixedRaw: fixedRaw, _origObjBytes: objBytes, _dirty: false, _keyBytes: asU8(item.keyBytes) };
       for (var d = 0; d < CHAR_FIXED_DEFS.length; d++) {
         var def = CHAR_FIXED_DEFS[d], v = readCharFixedValue(fixedRaw, col, def);
         if (v !== null) ch[def.name] = v;
@@ -520,37 +524,80 @@
     return fixed;
   }
 
+  function writeTailFrame(w, body) {
+    var b = asU8(body);
+    w.i32(b.length);
+    if (b.length > 0) w.bytes(b);
+  }
+
   function encodeCharTail(ch, col) {
     var w = new Writer();
-    var order = ch._tailOrder && ch._tailOrder.length ? ch._tailOrder : [17, 29, 39, 40, 41, 57, 59, 62, 71, 74];
+    var frames = ch._tailFrames || {};
+    var order = Array.isArray(ch._tailOrder)
+      ? ch._tailOrder
+      : (col && Array.isArray(col.fieldIds) && Array.isArray(col.fixedSizes)
+        ? col.fieldIds.slice(col.fixedSizes.length)
+        : [17, 29, 39, 40, 41, 57, 59, 62, 71, 74]);
     for (var i = 0; i < order.length; i++) {
       var fid = order[i];
       if (fid === 17) {
-        var f = ch.featureIds || []; w.u16(f.length); for (var j = 0; j < f.length; j++) w.i16(f[j]);
+        if (Array.isArray(ch.featureIds)) {
+          var bw17 = new Writer(); bw17.u16(ch.featureIds.length);
+          for (var j = 0; j < ch.featureIds.length; j++) bw17.i16(ch.featureIds[j]);
+          writeTailFrame(w, bw17.finish());
+        } else {
+          writeTailFrame(w, frames[17] || new Uint8Array(2));
+        }
       } else if (fid === 29) {
-        var ls = ch.learnedLifeSkills || []; w.u16(ls.length);
-        for (var j2 = 0; j2 < ls.length; j2++) {
-          var s = ls[j2] || {}; w.i16(s.skillId || 0); w.u8(s.readingState || 0); w.u8(s.pad || 0);
+        if (Array.isArray(ch.learnedLifeSkills)) {
+          var bw29 = new Writer(); bw29.u16(ch.learnedLifeSkills.length);
+          for (var j2 = 0; j2 < ch.learnedLifeSkills.length; j2++) {
+            var s = ch.learnedLifeSkills[j2] || {};
+            bw29.i16(s.skillId || 0); bw29.u8(s.readingState || 0); bw29.u8(s.pad || 0);
+          }
+          writeTailFrame(w, bw29.finish());
+        } else {
+          writeTailFrame(w, frames[29] || new Uint8Array(2));
         }
       } else if (fid === 39) {
-        var av = asU8(ch.avatarRaw || new Uint8Array(0)); w.i32(av.length); w.bytes(av);
+        var av = (ch.avatarRaw && ch.avatarRaw.length) ? ch.avatarRaw : (frames[39] || new Uint8Array(0));
+        writeTailFrame(w, av);
       } else if (fid === 40) {
-        var pf = ch.potentialFeatureIds || []; w.u16(pf.length); for (var j3 = 0; j3 < pf.length; j3++) w.i16(pf[j3]);
-      } else if (fid === 41) {
-        var fa = ch.fameActionRecordsRaw || []; w.u16(fa.length); for (var j4 = 0; j4 < fa.length; j4++) { var b4 = asU8(fa[j4]); var t4 = new Uint8Array(8); t4.set(b4.subarray(0, 8)); w.bytes(t4); }
+        if (Array.isArray(ch.potentialFeatureIds)) {
+          var bw40 = new Writer(); bw40.u16(ch.potentialFeatureIds.length);
+          for (var j3 = 0; j3 < ch.potentialFeatureIds.length; j3++) bw40.i16(ch.potentialFeatureIds[j3]);
+          writeTailFrame(w, bw40.finish());
+        } else {
+          writeTailFrame(w, frames[40] || new Uint8Array(2));
+        }
       } else if (fid === 57) {
-        w.bytes(encodeInventory(ch.inventory));
+        if (Array.isArray(ch.inventory)) {
+          w.bytes(encodeInventory(ch.inventory));
+        } else if (frames[57] !== undefined) {
+          writeTailFrame(w, frames[57]);
+        } else {
+          w.bytes(encodeInventory([]));
+        }
       } else if (fid === 59) {
-        var cs = ch.learnedCombatSkills || []; w.u16(cs.length); for (var j5 = 0; j5 < cs.length; j5++) w.i16(cs[j5]);
-      } else if (fid === 62) {
-        var sq = ch.skillQualBonusesRaw || []; w.u16(sq.length); for (var j6 = 0; j6 < sq.length; j6++) { var b6 = asU8(sq[j6]); var t6 = new Uint8Array(4); t6.set(b6.subarray(0, 4)); w.bytes(t6); }
-      } else if (fid === 71) {
-        var nt = ch.npcTravelTargetsRaw || []; w.u16(nt.length); for (var j7 = 0; j7 < nt.length; j7++) { var b7 = asU8(nt[j7]); var t7 = new Uint8Array(16); t7.set(b7.subarray(0, 16)); w.bytes(t7); }
+        if (Array.isArray(ch.learnedCombatSkills)) {
+          var bw59 = new Writer(); bw59.u16(ch.learnedCombatSkills.length);
+          for (var j5 = 0; j5 < ch.learnedCombatSkills.length; j5++) bw59.i16(ch.learnedCombatSkills[j5]);
+          writeTailFrame(w, bw59.finish());
+        } else {
+          writeTailFrame(w, frames[59] || new Uint8Array(2));
+        }
+      } else if (frames[fid] !== undefined) {
+        writeTailFrame(w, frames[fid]);
       } else if (fid === 74) {
-        var wd = asU8(ch.wugKingDriveDataExRaw || new Uint8Array(0)); w.u16(wd.length); w.bytes(wd);
-      } else if (ch._rawTails && ch._rawTails[fid]) {
-        w.bytes(ch._rawTails[fid]);
+        writeTailFrame(w, new Uint8Array(16));
+      } else if (fid === 41 || fid === 62 || fid === 71) {
+        writeTailFrame(w, new Uint8Array(2));
+      } else {
+        writeTailFrame(w, new Uint8Array(0));
       }
+    }
+    if (ch._tailOverflow && ch._tailOverflow.length) {
+      w.bytes(ch._tailOverflow);
     }
     return w.finish();
   }
@@ -570,7 +617,10 @@
       var tail = encodeCharTail(ch, col);
       var obj = new Uint8Array(fixed.length + tail.length);
       obj.set(fixed, 0); obj.set(tail, fixed.length);
+      ch._fixedRaw = fixed;
+      ch._origObjBytes = obj;
       var kb = ch._keyBytes && ch._keyBytes.length === 4 ? ch._keyBytes : (function () { var w = new Writer(); w.i32(ch.id || 0); return w.finish(); })();
+      ch._keyBytes = kb;
       items.push({ keyBytes: kb, objBytes: obj });
     }
     try { return Wire.writeObjCollection(col, 4, items); } catch (e) { return null; }
@@ -627,6 +677,10 @@
     return w.finish();
   }
 
+  function itemCurrDurabilityFieldId(cat) {
+    return cat === 0 ? 5 : (cat <= 4 ? 4 : 3);
+  }
+
   function decodeObjectItems(parsed) {
     var dom = getDomainSafe(parsed, 6), out = [];
     for (var cat = 0; cat <= 12; cat++) {
@@ -635,14 +689,15 @@
       var col;
       try { col = Wire.readObjCollection(e.rawBytes, 4); } catch (x) { continue; }
       var items = objCollectionItems(col);
+      var currDurFid = itemCurrDurabilityFieldId(cat);
       for (var i = 0; i < items.length; i++) {
         var obj = asU8(items[i].objBytes);
         if (obj.length < col.fixedSum) continue;
         function gv(fid, method, def) { return readFixed(obj, col, fid, function (r) { return r[method](); }, def); }
         out.push({
           categoryId: cat, id: gv(0, 'i32', 0), templateId: gv(1, 'i16', 0),
-          maxDurability: gv(2, 'i16', 0), currDurability: gv(cat === 0 ? 5 : 4, 'i16', 0),
-          _objBytes: obj, _keyBytes: asU8(items[i].keyBytes), _collection: col, _dirty: false
+          maxDurability: gv(2, 'i16', 0), currDurability: gv(currDurFid, 'i16', 0),
+          _objBytes: obj, _keyBytes: asU8(items[i].keyBytes), _dirty: false
         });
       }
     }
@@ -671,18 +726,38 @@
   }
 
   function applyWorldInfo(parsed, world) {
-    if (!parsed || !world) return;
-    var wi = parsed.worldInfo || (parsed.worldInfo = {});
-    if (world.taiwuSurname !== undefined && world.taiwuSurname !== wi.taiwuSurname) { wi.taiwuSurname = world.taiwuSurname; world._dirty = true; }
-    if (world.taiwuGivenName !== undefined && world.taiwuGivenName !== wi.taiwuGivenName) { wi.taiwuGivenName = world.taiwuGivenName; world._dirty = true; }
-    if (world.gender !== undefined && world.gender !== wi.gender) { wi.gender = world.gender; world._dirty = true; }
-    if (world.taiwuGenerationsCount !== undefined && world.taiwuGenerationsCount !== wi.taiwuGenerationsCount) { wi.taiwuGenerationsCount = world.taiwuGenerationsCount; world._dirty = true; }
-    if (world.dreamBackCount !== undefined && world.dreamBackCount !== wi.dreamBackCount) { wi.dreamBackCount = world.dreamBackCount; world._dirty = true; }
-    if (world.mapStateName !== undefined && world.mapStateName !== wi.mapStateName) { wi.mapStateName = world.mapStateName; world._dirty = true; }
-    if (world.mapAreaName !== undefined && world.mapAreaName !== wi.mapAreaName) { wi.mapAreaName = world.mapAreaName; world._dirty = true; }
-    if (world._dirty && hasWire('writeWorldInfo')) {
-      try { parsed.worldInfoBytes = Wire.writeWorldInfo(wi); } catch (e) {}
+    if (!parsed || !world || !parsed.worldInfo) return;
+    var wi = parsed.worldInfo;
+    if (wi._parseError) return;
+    var dirty = false;
+    function sync(k) {
+      if (world[k] !== undefined && world[k] !== wi[k]) {
+        wi[k] = world[k];
+        dirty = true;
+      }
     }
+    sync('currDate');
+    sync('taiwuSurname');
+    sync('taiwuGivenName');
+    sync('gender');
+    sync('taiwuGenerationsCount');
+    sync('dreamBackCount');
+    sync('mapStateName');
+    sync('mapAreaName');
+    if (dirty) {
+      wi._dirty = true;
+      world._dirty = true;
+    }
+  }
+
+  function scalarI16(v) {
+    if (Array.isArray(v)) v = v.length ? v[0] : 0;
+    var n = Number(v);
+    if (!isFinite(n)) return 0;
+    n = typeof Math.trunc === 'function' ? Math.trunc(n) : (n < 0 ? Math.ceil(n) : Math.floor(n));
+    if (n > 32767) return 32767;
+    if (n < -32768) return -32768;
+    return n;
   }
 
   function writeScalarById(parsed, domainId, dataId, method, val) {
@@ -718,8 +793,8 @@
     writeScalarById(parsed, 1, 37, 'u8', wr.favorabilityChange);
     writeScalarById(parsed, 1, 38, 'u8', wr.enemyPracticeLevel);
     writeScalarById(parsed, 1, 39, 'u8', wr.loopingDifficulty);
-    writeScalarById(parsed, 1, 40, 'u8', wr.readingDifficulty);
-    writeScalarById(parsed, 1, 41, 'u8', wr.breakoutDifficulty);
+    writeScalarById(parsed, 1, 40, 'u8', wr.breakoutDifficulty);
+    writeScalarById(parsed, 1, 41, 'u8', wr.readingDifficulty);
     writeScalarById(parsed, 1, 42, 'i16', wr.lootYield);
     applyWorldInfo(parsed, wr);
   }
@@ -731,9 +806,9 @@
     writeScalarById(parsed, 5, 2, 'i32', t.cricketLuckPoint);
     writeScalarById(parsed, 5, 11, 'i32', t.buildingSpaceExtraAdd);
     writeScalarById(parsed, 5, 35, 'i32', t.legacyPoint);
-    writeScalarById(parsed, 5, 26, 'i16', t.babyBonusMainAttributes);
-    writeScalarById(parsed, 5, 27, 'i16', t.babyBonusLifeSkillQualifications);
-    writeScalarById(parsed, 5, 28, 'i16', t.babyBonusCombatSkillQualifications);
+    writeScalarById(parsed, 5, 26, 'i16', scalarI16(t.babyBonusMainAttributes));
+    writeScalarById(parsed, 5, 27, 'i16', scalarI16(t.babyBonusLifeSkillQualifications));
+    writeScalarById(parsed, 5, 28, 'i16', scalarI16(t.babyBonusCombatSkillQualifications));
     writeScalarById(parsed, 5, 52, 'i16', t.taiwuVillageSettlementId);
     setRaw(parsed, 5, 13, encodeTaiwuCombatSkills(t.taiwuCombatSkills || []));
     setRaw(parsed, 5, 14, encodeTaiwuLifeSkills(t.taiwuLifeSkills || []));
@@ -759,7 +834,18 @@
         if (rec && rec._objBytes) items.push({ keyBytes: rec._keyBytes, objBytes: rec._objBytes });
         continue;
       }
-      var fixed = new Uint8Array(col.fixedSum);
+      var kb = rec._keyBytes && rec._keyBytes.length >= 8 ? asU8(rec._keyBytes) : (function () {
+        var kw = new Writer(); kw.i32(rec.charId || 0); kw.i16(rec.skillId || 0); kw.u16(0);
+        return kw.finish();
+      })();
+      rec._keyBytes = kb;
+      var orig = rec._objBytes ? asU8(rec._objBytes) : new Uint8Array(0);
+      var fixed = new Uint8Array(Math.max(col.fixedSum, orig.length));
+      if (orig.length > 0) fixed.set(orig, 0);
+      var off0 = fieldOffset(col, 0);
+      if (off0 >= 0 && orig.length < col.fixedSum) {
+        fixed.set(kb.subarray(0, Math.min(kb.length, col.fixedSizes[col.fieldIds.indexOf(0)] || 8)), off0);
+      }
       function wv(fid, method, val) {
         var off = fieldOffset(col, fid); if (off < 0) return;
         var tw = new Writer(); tw[method](val || 0); var b = tw.finish();
@@ -771,7 +857,8 @@
       wv(7, 'i8', rec.revoked);
       var off8 = fieldOffset(col, 8);
       if (off8 >= 0) { var tw8 = new Writer(); tw8.u64Str(rec.specialEffectId || '0'); var b8 = tw8.finish(); fixed.set(b8.subarray(0, 8), off8); }
-      items.push({ keyBytes: rec._keyBytes, objBytes: fixed });
+      rec._objBytes = fixed;
+      items.push({ keyBytes: kb, objBytes: fixed });
     }
     try { setRaw(parsed, 7, 0, Wire.writeObjCollection(col, 8, items)); } catch (e) {}
   }
@@ -791,16 +878,20 @@
       try { col = Wire.readObjCollection(e.rawBytes, 4); } catch (x) { return; }
       var map = {};
       grouped[cat].forEach(function (it) { map[it.id] = it; });
+      var currDurFid = itemCurrDurabilityFieldId(cat);
       var items = objCollectionItems(col).map(function (item) {
         var id = 0; try { id = new Reader(item.keyBytes).i32(); } catch (x) {}
         if (!map[id]) return { keyBytes: item.keyBytes, objBytes: item.objBytes };
-        var src = map[id], fixed = new Uint8Array(col.fixedSum); fixed.set(asU8(item.objBytes).subarray(0, col.fixedSum));
+        var src = map[id], orig = asU8(item.objBytes);
+        var fixed = new Uint8Array(Math.max(col.fixedSum, orig.length));
+        fixed.set(orig, 0);
         function setF(fid, method, val) {
           var off = fieldOffset(col, fid); if (off < 0) return;
           var w = new Writer(); w[method](val || 0); var b = w.finish(); fixed.set(b.subarray(0, b.length), off);
         }
         setF(0, 'i32', src.id); setF(1, 'i16', src.templateId); setF(2, 'i16', src.maxDurability);
-        setF(cat === 0 ? 5 : 4, 'i16', src.currDurability);
+        setF(currDurFid, 'i16', src.currDurability);
+        src._objBytes = fixed;
         return { keyBytes: item.keyBytes, objBytes: fixed };
       });
       try { setRaw(parsed, 6, cat, Wire.writeObjCollection(col, 4, items)); } catch (x) {}

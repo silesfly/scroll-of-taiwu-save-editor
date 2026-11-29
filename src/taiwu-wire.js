@@ -280,8 +280,10 @@
 
     if (tag === 'bin') {
       if (a1 === 4 || a1 === 8) {
-        reader.skip(a1 - 4);
         var rawSz = reader.readI32();
+        if (a1 > 4) {
+          reader.skip(a1 - 4);
+        }
         if (rawSz > 0) {
           reader.skip(rawSz);
         }
@@ -334,7 +336,7 @@
       parsed.fieldCount = r.readU16();
       parsed.currDate = r.readI32();
       parsed.taiwuGenerationsCount = r.readI32();
-      parsed.savingTimestamp = r.readI64();
+      parsed.savingTimestamp = r.readI64Str();
       parsed.taiwuSurname = r.readU16String();
       parsed.taiwuGivenName = r.readU16String();
       parsed.gender = r.readI8();

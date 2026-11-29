@@ -453,6 +453,269 @@ test('attachGlobalBuffer preserves pending local edits, resets clean baseline af
   eq(sEmpty.isGlobalDirty(), false, 'empty session attachGlobalBuffer clean');
 });
 
+test('bin(8) [rawSz, count, body] & bin(4) [rawSz, body] non-empty roundtrip (Domains 1:9 & 19:76)', () => {
+  const { localSav } = Codec.createDemoSaveBundle();
+  const parsed = Wire.parseArchive(localSav, { strictCrc: true });
+
+  // Populate Domain 1 dataId=9 (InstantNotifications: bin(8)) with rawSz=605, count=50
+  const bin8 = new Deflate.ByteWriter();
+  bin8.writeI32(605);
+  bin8.writeI32(50);
+  const body8 = new Uint8Array(605);
+  for (let i = 0; i < 605; i++) body8[i] = (i * 13 + 7) & 0xff;
+  bin8.writeBytes(body8);
+  Wire.setEntryRaw(parsed, 1, 9, bin8.toUint8Array());
+
+  // Populate Domain 19 dataId=76 (DreamBackArchiveBackup: bin(4)) with rawSz=37
+  const bin4 = new Deflate.ByteWriter();
+  bin4.writeI32(37);
+  const body4 = new Uint8Array(37);
+  for (let i = 0; i < 37; i++) body4[i] = (i * 29 + 3) & 0xff;
+  bin4.writeBytes(body4);
+  Wire.setEntryRaw(parsed, 19, 76, bin4.toUint8Array());
+
+  const packed = Wire.serializeArchive(parsed);
+  const reparsed = Wire.parseArchive(packed, { strictCrc: true });
+  eq(reparsed.domains.length, 20, 'all 20 domains parsed after non-empty bin(8) & bin(4)');
+  const e19 = Wire.getEntryMap(Wire.getDomain(reparsed, 1))['9'];
+  eq(e19.rawBytes.length, 613, 'bin(8) rawBytes length = 8 + 605');
+  ok(Buffer.from(e19.rawBytes).equals(Buffer.from(bin8.toUint8Array())), 'bin(8) byte-identical');
+  const e1976 = Wire.getEntryMap(Wire.getDomain(reparsed, 19))['76'];
+  eq(e1976.rawBytes.length, 41, 'bin(4) rawBytes length = 4 + 37');
+  ok(Buffer.from(e1976.rawBytes).equals(Buffer.from(bin4.toUint8Array())), 'bin(4) byte-identical');
+});
+
+test('WorldInfo int64 DateTime.Ticks (> MAX_SAFE_INTEGER) parses cleanly & syncs edits', () => {
+  const { localSav } = Codec.createDemoSaveBundle();
+  const parsed = Wire.parseArchive(localSav, { strictCrc: true });
+  parsed.worldInfo.savingTimestamp = '639315156316720375';
+  parsed.worldInfo.taiwuSurname = '남';
+  parsed.worldInfo.taiwuGivenName = '천유';
+  parsed.worldInfo._dirty = true;
+
+  const packed = Wire.serializeArchive(parsed);
+  const reparsed = Wire.parseArchive(packed, { strictCrc: true });
+  ok(!reparsed.worldInfo._parseError, 'WorldInfo has no _parseError for DateTime.Ticks');
+  eq(reparsed.worldInfo.savingTimestamp, '639315156316720375', 'savingTimestamp preserved exactly');
+  eq(reparsed.worldInfo.taiwuSurname, '남', 'taiwuSurname parsed');
+  eq(reparsed.worldInfo.taiwuGivenName, '천유', 'taiwuGivenName parsed');
+
+  // Verify applyWorld updates worldInfo._dirty and persists surname/currDate
+  const s = Core.createSession(Catalog).loadBuffers(null, packed);
+  s.updateWorld({ taiwuSurname: '임', currDate: 42 });
+  const out = s.exportLocalBuffer();
+  const re2 = Wire.parseArchive(out, { strictCrc: true });
+  eq(re2.worldInfo.taiwuSurname, '임', 'updated taiwuSurname persisted to WorldInfo');
+  eq(re2.worldInfo.currDate, 42, 'updated currDate synced to WorldInfo');
+  eq(re2.worldInfo.savingTimestamp, '639315156316720375', 'savingTimestamp kept on dirty WorldInfo write');
+});
+
+test('Character tail i32 framing preserves opaque frames (fid 39/41/62/71/74) & 8-byte empty inventory', () => {
+  const { localSav } = Codec.createDemoSaveBundle();
+  const parsed = Wire.parseArchive(localSav, { strictCrc: true });
+  const model = Codec.decodeArchiveModel(parsed);
+  const ch1 = model.characters.find((c) => c.id === 1);
+  ok(ch1._tailFrames && ch1._tailFrames[74] && ch1._tailFrames[74].length === 16, 'fid=74 16-byte frame parsed');
+  // Inject custom opaque bytes into fid=74 and verify lossless preservation across feature edit
+  const custom74 = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  ch1._tailFrames[74] = custom74;
+  ch1.inventory = [];
+  ch1.featureIds.push(606);
+  ch1._dirty = true;
+  Codec.applyModelToParsed(parsed, parsed, model);
+  const out = Wire.serializeArchive(parsed);
+
+  const re = Wire.parseArchive(out, { strictCrc: true });
+  const m2 = Codec.decodeArchiveModel(re);
+  const ch1b = m2.characters.find((c) => c.id === 1);
+  ok(ch1b.featureIds.includes(606), 'edited featureIds persisted');
+  ok(Buffer.from(ch1b._tailFrames[74]).equals(Buffer.from(custom74)), 'fid=74 opaque bytes preserved');
+  eq(ch1b._tailFrames[57].length, 4, 'empty inventory body is 4 bytes (count=0)');
+  deepEq(Array.from(ch1b._tailFrames[57]), [0, 0, 0, 0], 'empty inventory frame is [i32 4][i32 0]');
+});
+
+test('World 40/41 mapping, Taiwu scalar i16 26/27/28, CombatSkill fid=0 key & Item tail/cat5..12 fid=3', () => {
+  const { localSav } = Codec.createDemoSaveBundle();
+  const parsed = Wire.parseArchive(localSav, { strictCrc: true });
+  const model = Codec.decodeArchiveModel(parsed);
+
+  // World 40=breakoutDifficulty, 41=readingDifficulty
+  model.world.breakoutDifficulty = 3;
+  model.world.readingDifficulty = 1;
+  // Taiwu scalar 26/27/28
+  eq(typeof model.taiwu.babyBonusMainAttributes, 'number', 'babyBonusMainAttributes is scalar');
+  model.taiwu.babyBonusMainAttributes = 12;
+  model.taiwu.babyBonusLifeSkillQualifications = 34;
+  model.taiwu.babyBonusCombatSkillQualifications = 56;
+  // CombatSkill fid=0 key preservation
+  const cs0 = model.combatSkills[0];
+  const origKey = Buffer.from(cs0._objBytes.subarray(0, 8));
+  cs0.readingState = 7;
+  cs0._dirty = true;
+  // Item cat=0 (weapon) tail preservation + cat=10 (SkillBook, cat>=5) currDurability=fid 3 vs modState=fid 4
+  const weapon = model.objectItems.find((it) => it.categoryId === 0);
+  const book = model.objectItems.find((it) => it.categoryId === 10);
+  ok(weapon && weapon._objBytes.length === 33, 'demo weapon has 29B fixed + 4B tail');
+  const origBookModByte = book._objBytes[10]; // fid=4 ModificationState offset (4+2+2+2=10)
+  weapon.currDurability = 88;
+  weapon._dirty = true;
+  book.currDurability = 7;
+  book._dirty = true;
+
+  Codec.applyModelToParsed(parsed, parsed, model);
+  const re = Wire.parseArchive(Wire.serializeArchive(parsed), { strictCrc: true });
+  const m2 = Codec.decodeArchiveModel(re);
+  eq(m2.world.breakoutDifficulty, 3, 'DataId 40 breakoutDifficulty persisted');
+  eq(m2.world.readingDifficulty, 1, 'DataId 41 readingDifficulty persisted');
+  eq(m2.taiwu.babyBonusMainAttributes, 12, 'Taiwu 5:26 scalar i16 persisted');
+  eq(m2.taiwu.babyBonusLifeSkillQualifications, 34, 'Taiwu 5:27 scalar i16 persisted');
+  eq(m2.taiwu.babyBonusCombatSkillQualifications, 56, 'Taiwu 5:28 scalar i16 persisted');
+  ok(Buffer.from(m2.combatSkills[0]._objBytes.subarray(0, 8)).equals(origKey), 'CombatSkill fid=0 key preserved');
+  const weapon2 = m2.objectItems.find((it) => it.categoryId === 0);
+  eq(weapon2._objBytes.length, 33, 'weapon 4-byte dynamic tail preserved');
+  eq(weapon2.currDurability, 88, 'weapon currDurability updated');
+  const book2 = m2.objectItems.find((it) => it.categoryId === 10);
+  eq(book2.currDurability, 7, 'book (cat=10) fid=3 currDurability updated');
+  eq(book2._objBytes[10], origBookModByte, 'book (cat=10) fid=4 ModificationState untouched');
+});
+
+test('COW baseline dirty/diff, hero-first listCharacters, and public-only JSON snapshot', () => {
+  const { globalSav, localSav } = Codec.createDemoSaveBundle();
+  const s = Core.createSession(Catalog).loadBuffers(globalSav, localSav);
+  // Make char id=3 the hero to verify hero-first reordering
+  s.updateTaiwu({ taiwuCharId: 3 });
+  const list = s.listCharacters('', false);
+  eq(list[0].id, 3, 'hero character sorted first regardless of raw array index');
+  eq(list[0].isHero, true, 'first character marked isHero');
+
+  // Exported snapshot excludes _* binary/internal properties
+  const snapObj = JSON.parse(s.exportJsonSnapshot());
+  ok(!('_charCollection' in snapObj), 'snapshot omits _charCollection');
+  ok(!('_fixedRaw' in snapObj.characters[0]), 'snapshot omits character _fixedRaw');
+  ok(!('_origObjBytes' in snapObj.characters[0]), 'snapshot omits character _origObjBytes');
+
+  // Mutate and revert character -> COW dirty detects clean state
+  const s2 = Core.createSession(Catalog).loadBuffers(globalSav, localSav);
+  const origExp = s2.getCharacterDetail(1).exp;
+  s2.updateCharacter(1, { exp: origExp + 50 });
+  eq(s2.isLocalDirty(), true, 'localDirty true after char edit');
+  ok(s2.computeDiff().some((d) => d.target === 'characters[1].exp'), 'computeDiff finds char exp diff');
+  s2.updateCharacter(1, { exp: origExp });
+  eq(s2.isLocalDirty(), false, 'localDirty returns false when reverted to original value');
+});
+
+test('Review fixes: _tailOverflow lossless roundtrip, _extraTail JSON import preservation, __proto__ guard & numeric string scalarI16', () => {
+  const { globalSav, localSav } = Codec.createDemoSaveBundle();
+
+  // 1) _tailOverflow: corrupt/unknown trailing bytes starting at fid=74 must NOT duplicate fid=74 frame on edit
+  const p1 = Wire.parseArchive(localSav, { strictCrc: true });
+  const d4 = Wire.getDomain(p1, 4);
+  const col4 = Wire.readObjCollection(Wire.getEntryMap(d4)['0'].rawBytes, 4);
+  const origChar0 = col4.items[0].objBytes;
+  // Truncate last 20 bytes (fid=74 frame) and append synthetic bad size (-5) at fid=74 boundary
+  const trunc = new Uint8Array(origChar0.length - 20 + 8);
+  trunc.set(origChar0.subarray(0, origChar0.length - 20), 0);
+  const dv = new DataView(trunc.buffer);
+  dv.setInt32(origChar0.length - 20, -5, true);
+  trunc.set([0xaa, 0xbb, 0xcc, 0xdd], origChar0.length - 16);
+  col4.items[0].objBytes = trunc;
+  Wire.setEntryRaw(p1, 4, 0, Wire.writeObjCollection(col4, 4, col4.items));
+  const m1 = Codec.decodeArchiveModel(p1);
+  const ch0 = m1.characters[0];
+  ok(ch0._tailOverflow && ch0._tailOverflow.length === 8, '_tailOverflow captured exact 8 bytes from frameStart');
+  ok(!ch0._tailOrder.includes(74), 'overflowed fid=74 NOT pushed to _tailOrder');
+  ch0.exp = 12345;
+  ch0._dirty = true;
+  Codec.applyModelToParsed(p1, p1, m1);
+  const col4b = Wire.readObjCollection(Wire.getEntryMap(Wire.getDomain(p1, 4))['0'].rawBytes, 4);
+  eq(col4b.items[0].objBytes.length, trunc.length, 'edited char with _tailOverflow keeps exact byte length without duplicate frame');
+  ok(Buffer.from(col4b.items[0].objBytes.subarray(col4.fixedSum)).equals(Buffer.from(trunc.subarray(col4.fixedSum))), 'tail bytes 100% preserved across edit');
+
+  // 1b) _tailOverflow at the VERY FIRST frame (fid=17 -> _tailOrder=[]) must NOT emit default frames before _tailOverflow
+  const pFirst = Wire.parseArchive(localSav, { strictCrc: true });
+  const colFirst = Wire.readObjCollection(Wire.getEntryMap(Wire.getDomain(pFirst, 4))['0'].rawBytes, 4);
+  const badFirst = new Uint8Array(colFirst.fixedSum + 10);
+  badFirst.set(colFirst.items[0].objBytes.subarray(0, colFirst.fixedSum), 0);
+  new DataView(badFirst.buffer).setInt32(colFirst.fixedSum, -9, true);
+  badFirst.set([0xde, 0xad, 0xbe, 0xef, 0x11, 0x22], colFirst.fixedSum + 4);
+  colFirst.items[0].objBytes = badFirst;
+  Wire.setEntryRaw(pFirst, 4, 0, Wire.writeObjCollection(colFirst, 4, colFirst.items));
+  const mFirst = Codec.decodeArchiveModel(pFirst);
+  eq(mFirst.characters[0]._tailOrder.length, 0, 'first-frame failure yields empty _tailOrder');
+  mFirst.characters[0].exp = 7777;
+  mFirst.characters[0]._dirty = true;
+  Codec.applyModelToParsed(pFirst, pFirst, mFirst);
+  const colFirstB = Wire.readObjCollection(Wire.getEntryMap(Wire.getDomain(pFirst, 4))['0'].rawBytes, 4);
+  eq(colFirstB.items[0].objBytes.length, badFirst.length, 'first-frame overflow preserves exact byte length');
+  ok(Buffer.from(colFirstB.items[0].objBytes.subarray(colFirst.fixedSum)).equals(Buffer.from(badFirst.subarray(colFirst.fixedSum))), 'first-frame overflow tail bytes byte-identical');
+
+  // 1c) Opaque unparsed tail field (fid=17 with trailing extra bytes) rejects edit and keeps raw bytes intact
+  const pOpaque = Wire.parseArchive(localSav, { strictCrc: true });
+  const colOp = Wire.readObjCollection(Wire.getEntryMap(Wire.getDomain(pOpaque, 4))['0'].rawBytes, 4);
+  const origOp = colOp.items[0].objBytes;
+  const origF17Sz = new DataView(origOp.buffer, origOp.byteOffset + colOp.fixedSum, 4).getInt32(0, true);
+  const extra17 = new Uint8Array(origOp.length + 3);
+  extra17.set(origOp.subarray(0, colOp.fixedSum), 0);
+  new DataView(extra17.buffer).setInt32(colOp.fixedSum, origF17Sz + 3, true);
+  extra17.set(origOp.subarray(colOp.fixedSum + 4, colOp.fixedSum + 4 + origF17Sz), colOp.fixedSum + 4);
+  extra17.set([0xfe, 0xed, 0xfa], colOp.fixedSum + 4 + origF17Sz);
+  extra17.set(origOp.subarray(colOp.fixedSum + 4 + origF17Sz), colOp.fixedSum + 4 + origF17Sz + 3);
+  colOp.items[0].objBytes = extra17;
+  Wire.setEntryRaw(pOpaque, 4, 0, Wire.writeObjCollection(colOp, 4, colOp.items));
+  const sOp = Core.createSession(Catalog).loadBuffers(globalSav, Wire.serializeArchive(pOpaque));
+  const opCh = sOp.model.characters[0];
+  eq(opCh.featureIds, undefined, 'unparseable fid=17 leaves featureIds undefined');
+  assert.throws(() => sOp.addCharacterFeature(opCh.id, 606), 'addCharacterFeature rejects opaque fid=17');
+  sOp.updateCharacter(opCh.id, { exp: 4444 });
+  const opOut = sOp.exportLocalBuffer();
+  const opRe = Codec.decodeArchiveModel(Wire.parseArchive(opOut, { strictCrc: true }));
+  ok(Buffer.from(opRe.characters[0]._tailFrames[17]).equals(Buffer.from(opCh._tailFrames[17])), 'opaque fid=17 bytes preserved on unrelated edit');
+
+  // 2) _extraTail preservation across exportJsonSnapshot -> importJsonSnapshot -> exportLocalBuffer
+  const sExtra = Core.createSession(Catalog).loadBuffers(globalSav, localSav);
+  const extraBytes = Uint8Array.from([0x11, 0x22, 0x33]);
+  sExtra.model.taiwuLifeSkills[0]._extraTail = extraBytes;
+  sExtra.model.taiwuCombatSkills[0]._extraTail = Uint8Array.from([0x44, 0x55]);
+  // Also add a brand-new combatSkill (1, 77) and verify snapshot import restores it into fresh original session
+  sExtra.updateCombatSkill(1, 77, { readingState: 15, breakoutStepsCount: 9 });
+  const snap = sExtra.exportJsonSnapshot();
+  sExtra.importJsonSnapshot(snap);
+  ok(Buffer.from(sExtra.model.taiwuLifeSkills[0]._extraTail).equals(Buffer.from(extraBytes)), 'lifeSkill _extraTail preserved after importJsonSnapshot');
+  ok(Buffer.from(sExtra.model.taiwuCombatSkills[0]._extraTail).equals(Buffer.from([0x44, 0x55])), 'combatSkill _extraTail preserved after importJsonSnapshot');
+  const outExtra = sExtra.exportLocalBuffer();
+  const mExtra = Codec.decodeArchiveModel(Wire.parseArchive(outExtra, { strictCrc: true }));
+  ok(Buffer.from(mExtra.taiwuLifeSkills[0]._extraTail).equals(Buffer.from(extraBytes)), 'lifeSkill _extraTail survived binary roundtrip');
+  ok(Buffer.from(mExtra.taiwuCombatSkills[0]._extraTail).equals(Buffer.from([0x44, 0x55])), 'combatSkill _extraTail survived binary roundtrip');
+
+  // Import snapshot with newly added combatSkill into untouched original session & verify .sav reload
+  const sFresh = Core.createSession(Catalog).loadBuffers(globalSav, localSav);
+  sFresh.importJsonSnapshot(snap);
+  const outFresh = sFresh.exportLocalBuffer();
+  const mFresh = Codec.decodeArchiveModel(Wire.parseArchive(outFresh, { strictCrc: true }));
+  const restoredSkill = mFresh.combatSkills.find((x) => x.charId === 1 && x.skillId === 77);
+  ok(restoredSkill, 'newly added combatSkill restored via importJsonSnapshot and persisted to .sav');
+  eq(restoredSkill.readingState, 15, 'restored combatSkill readingState persisted');
+  eq(restoredSkill.breakoutStepsCount, 9, 'restored combatSkill breakoutStepsCount persisted');
+
+  // 3) __proto__ prototype pollution guard + numeric string & overflow clamp scalarI16
+  const sProto = Core.createSession(Catalog).loadBuffers(globalSav, localSav);
+  sProto.importJsonSnapshot(JSON.stringify({
+    taiwu: {
+      babyBonusMainAttributes: '42',
+      babyBonusLifeSkillQualifications: 2147483648,
+      babyBonusCombatSkillQualifications: -2147483649
+    },
+    characters: [{ id: '__proto__', exp: 999999 }]
+  }));
+  eq(({})._dirty, undefined, 'Object.prototype._dirty not polluted by __proto__ snapshot id');
+  eq(({}).exp, undefined, 'Object.prototype.exp not polluted by __proto__ snapshot id');
+  const outProto = sProto.exportLocalBuffer();
+  const mProto = Codec.decodeArchiveModel(Wire.parseArchive(outProto, { strictCrc: true }));
+  eq(mProto.taiwu.babyBonusMainAttributes, 42, 'numeric string scalarI16 persisted as 42');
+  eq(mProto.taiwu.babyBonusLifeSkillQualifications, 32767, 'scalarI16(2147483648) clamped to +32767 without sign wrap');
+  eq(mProto.taiwu.babyBonusCombatSkillQualifications, -32768, 'scalarI16(-2147483649) clamped to -32768');
+});
+
 console.log('\n────────────────────────────────────────');
 console.log('passed: ' + passed + ', failed: ' + failures.length);
 if (failures.length) {
