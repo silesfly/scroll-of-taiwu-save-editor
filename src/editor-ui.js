@@ -28,6 +28,7 @@
   let folderSlots = []; // [{ key, label, localName, localBytes, globalName, globalBytes }]
   let activeFolderSlotKey = null;
   let currentServerSlot = null;
+  let globalFromServer = false;
 
   let qualFeatSearch = '';
   let qualFeatGroup = 'all';
@@ -184,22 +185,37 @@
 
   function updateFileBadge() {
     const badge = $('#file-badge');
-    if (!badge) return;
-    if (!hasLoaded()) {
-      badge.hidden = true;
-      badge.textContent = '';
-      return;
+    if (badge) {
+      if (!hasLoaded()) {
+        badge.hidden = true;
+        badge.textContent = '';
+      } else if (sourceMode === 'demo') {
+        badge.textContent = '데모 세이브';
+        badge.hidden = false;
+      } else if (hasLocal() && hasGlobal()) {
+        badge.textContent = (loadedFiles.localName || 'local.sav') + ' · ' + (loadedFiles.globalName || 'global.sav');
+        badge.hidden = false;
+      } else if (hasLocal()) {
+        badge.textContent = loadedFiles.localName || 'local.sav';
+        badge.hidden = false;
+      } else {
+        badge.textContent = (loadedFiles.globalName || 'global.sav') + ' (계정 공용 기록)';
+        badge.hidden = false;
+      }
     }
-    if (sourceMode === 'demo') {
-      badge.textContent = '데모 세이브';
-    } else if (hasLocal() && hasGlobal()) {
-      badge.textContent = (loadedFiles.localName || 'local.sav') + ' + ' + (loadedFiles.globalName || 'global.sav');
-    } else if (hasLocal()) {
-      badge.textContent = loadedFiles.localName || 'local.sav';
-    } else {
-      badge.textContent = (loadedFiles.globalName || 'global.sav') + ' (전역 전용)';
+    const saveBtn = $('#btn-save-top');
+    if (saveBtn) {
+      if (hasLocal()) {
+        saveBtn.textContent = '슬롯 저장';
+        saveBtn.setAttribute('aria-label', '슬롯 세이브(local.sav) 저장하기');
+      } else if (hasGlobal()) {
+        saveBtn.textContent = '공용 기록 저장';
+        saveBtn.setAttribute('aria-label', '계정 공용 기록(global.sav) 저장하기');
+      } else {
+        saveBtn.textContent = '저장하기';
+        saveBtn.setAttribute('aria-label', '세이브 파일 저장하기');
+      }
     }
-    badge.hidden = false;
   }
 
   function renderModeBanner() {
@@ -212,10 +228,10 @@
       return;
     }
     if (hasGlobal() && !hasLocal()) {
-      banner.className = 'mode-banner is-warn';
+      banner.className = activeTab === 'global' ? 'mode-banner' : 'mode-banner is-warn';
       banner.innerHTML =
-        '<span>전역 파일(<code>' + esc(loadedFiles.globalName || 'global.sav') +
-        '</code>)만 열려 있습니다. 인물·능력치·특성·소지품·무공을 편집하려면 슬롯 폴더(<code>world_1</code> 등) 안의 <code>local.sav</code>를 열어주세요.</span>' +
+        '<span>계정 공용 기록(<code>' + esc(loadedFiles.globalName || 'global.sav') +
+        '</code>)만 열려 있습니다. 인물·능력치·특성·소지품·무공·세계를 편집하려면 슬롯 폴더(<code>world_1</code> 등) 안의 <code>local.sav</code>를 열어주세요.</span>' +
         '<div class="banner-actions"><button type="button" class="primary" data-action="open-files">local.sav 열기</button></div>';
       banner.hidden = false;
       return;
@@ -256,7 +272,7 @@
     set('#sum-hero', s.heroName || '이름 없음');
     set('#sum-date', s.dateText || (s.currDate != null ? s.currDate : '—'));
     set('#sum-generation', s.hasLocal ? (s.generation != null ? s.generation : '—') : '—');
-    set('#sum-chars', s.hasLocal ? (s.charCount + '명 · 무공 ' + s.combatSkillCount + ' · 물품 ' + s.itemCount) : '전역 전용');
+    set('#sum-chars', s.hasLocal ? (s.charCount + '명 · 무공 ' + s.combatSkillCount + ' · 물품 ' + s.itemCount) : '계정 공용 기록');
     set('#sum-dirty', s.isDirty ? ('변경 ' + Math.max(1, s.dirtyCount) + '건') : '변경 없음');
     const badge = $('#dirty-badge');
     if (badge) {
@@ -283,7 +299,7 @@
     const box = $('#char-list');
     if (!box) return;
     if (!hasLocal()) {
-      box.innerHTML = '<li class="empty">전역 파일만 열려 있습니다. local.sav를 열면 인물 목록이 표시됩니다.</li>';
+      box.innerHTML = '<li class="empty">계정 공용 기록(global.sav)만 열려 있습니다. 슬롯 파일(local.sav)을 열면 인물 목록이 표시됩니다.</li>';
       return;
     }
     const rows = listChars();
@@ -480,8 +496,10 @@
       parts.push(
         '<section class="card"><h3>세계 상태 (local.sav)</h3>' +
         '<p class="hint">현재 날짜: ' + esc(s.dateText || s.currDate || '—') + '</p>' +
+        '<label class="sr-only" for="world-json">세계 상태 JSON</label>' +
         '<textarea id="world-json" rows="6" placeholder="변경할 항목을 JSON 형식으로 입력하세요"></textarea>' +
         '<div class="row-actions"><button type="button" class="btn" data-action="apply-world">세계 상태 적용</button></div>' +
+        '<label class="sr-only" for="taiwu-json">태오회 설정 JSON</label>' +
         '<textarea id="taiwu-json" rows="4" placeholder="태오회 설정을 JSON 형식으로 입력하세요"></textarea>' +
         '<div class="row-actions"><button type="button" class="btn" data-action="apply-taiwu">태오회 설정 적용</button></div></section>'
       );
@@ -492,21 +510,58 @@
         '<div class="row-actions"><button type="button" class="primary" data-action="open-files">local.sav 열기</button></div></section>'
       );
     }
-    if (hasGlobal()) {
-      const g = (session.model && session.model.global) || {};
-      const cleanG = {
-        globalFlags: g.globalFlags || '0',
-        ownedChickens: Array.isArray(g.ownedChickens) ? g.ownedChickens : [],
-        achievementsCount: g.achievementsCount || 0
-      };
-      parts.push(
-        '<section class="card"><h3>전역 기록 (global.sav)</h3>' +
-        '<p class="hint">전역 플래그: ' + esc(cleanG.globalFlags) + ' · 보유 신계: ' + esc(cleanG.ownedChickens.length) + '종 · 업적 수: ' + esc(cleanG.achievementsCount) + '</p>' +
-        '<textarea id="global-json" rows="5">' + esc(JSON.stringify(cleanG, null, 2)) + '</textarea>' +
-        '<div class="row-actions"><button type="button" class="btn" data-action="apply-global">전역 기록 적용</button></div></section>'
-      );
-    }
+    parts.push(
+      '<section class="card"><h3>계정 공용 기록 안내</h3>' +
+      '<p class="hint">계정 공용 기록(<code>global.sav</code>)은 <strong>계정 공용 기록</strong> 탭에서 별도 파일로 불러와 편집하고 저장할 수 있습니다.</p>' +
+      '<div class="row-actions"><button type="button" data-action="go-global-tab">계정 공용 기록 탭으로 이동</button></div></section>'
+    );
     return parts.join('');
+  }
+
+  function renderGlobal() {
+    if (!hasGlobal()) {
+      return '<section class="card"><h3>계정 공용 기록 (global.sav)</h3>' +
+        '<p class="hint">계정 공용 기록(<code>SaveGames\\global.sav</code>)은 슬롯 세이브(<code>world_1\\local.sav</code>)와 별개 파일입니다. 아래에서 <code>global.sav</code>만 따로 불러와 편집하고 저장할 수 있으며, 열려 있는 슬롯 편집 내용은 그대로 유지됩니다.</p>' +
+        '<div id="global-dropzone" class="dropzone is-compact" tabindex="0" role="button" aria-label="계정 공용 기록 파일(global.sav)을 여기에 놓거나 눌러서 선택하세요">' +
+        '<strong>계정 공용 기록 파일(<code>global.sav</code>)을 여기에 끌어다 놓거나 눌러서 선택하세요</strong>' +
+        '<span>태오회권 정식판 계정 공용 파일(<code>T1G</code> 아카이브 v4)만 불러옵니다.</span></div>' +
+        '<div class="row-actions"><button type="button" class="primary" data-action="open-global-file">global.sav 파일 불러오기</button></div></section>';
+    }
+    const g = (session.model && session.model.global) || {};
+    const flags = g.globalFlags != null ? String(g.globalFlags) : '0';
+    const chickens = Array.isArray(g.ownedChickens) ? g.ownedChickens : [];
+    const achCount = g.achievementsCount != null ? g.achievementsCount : 0;
+    const gName = loadedFiles.globalName || 'global.sav';
+    const gDirty = typeof session.isGlobalDirty === 'function' ? session.isGlobalDirty() : false;
+    const cleanG = { globalFlags: flags, ownedChickens: chickens };
+    const chips = chickens.map((cid) =>
+      '<span class="chip">#' + esc(cid) +
+      '<button type="button" data-action="del-global-chicken" data-chicken-id="' + esc(cid) + '" aria-label="신계 #' + esc(cid) + ' 제거">×</button></span>'
+    ).join('');
+    return '<section class="card">' +
+      '<div class="global-head"><div><h3>계정 공용 기록 (' + esc(gName) + ')</h3>' +
+      '<p class="hint">완료 업적 수(읽기 전용): ' + esc(achCount) + ' · 보유 신계: ' + esc(chickens.length) + '종</p></div>' +
+      '<span class="badge">' + (gDirty ? '미저장 변경 있음' : '저장됨') + '</span></div>' +
+      '<div class="row-actions">' +
+      '<button type="button" class="primary" data-action="save-global-file">global.sav 저장하기</button>' +
+      '<button type="button" data-action="open-global-file">다른 global.sav 불러오기</button>' +
+      '<button type="button" data-action="detach-global">계정 공용 기록 닫기</button>' +
+      '</div>' +
+      '<div id="global-dropzone" class="dropzone is-compact" tabindex="0" role="button" aria-label="다른 계정 공용 기록 파일(global.sav)을 끌어다 놓거나 눌러서 교체하세요">' +
+      '<span>다른 <code>global.sav</code> 파일로 바꾸려면 여기에 끌어다 놓거나 눌러서 선택하세요.</span></div></section>' +
+      '<section class="card"><h3>전역 플래그 · 보유 신계 편집</h3>' +
+      '<div class="field"><label for="global-flags-input">전역 플래그 (64비트 부호없는 정수)</label>' +
+      '<input id="global-flags-input" type="text" inputmode="numeric" value="' + esc(flags) + '" data-edit="global-flags" autocomplete="off"></div>' +
+      '<div class="field" style="margin-top:10px"><span class="s-label">보유 신계 ID 목록</span>' +
+      '<div class="chip-list">' + (chips || '<p class="empty">등록된 신계가 없습니다</p>') + '</div>' +
+      '<div class="feat-tools">' +
+      '<label class="sr-only" for="global-chicken-input">추가할 신계 번호</label>' +
+      '<input id="global-chicken-input" type="number" placeholder="신계 번호 입력 (예: 7)">' +
+      '<button type="button" class="btn" data-action="add-global-chicken">신계 추가</button></div></div>' +
+      '<details class="json-details"><summary>고급 JSON 직접 편집 (globalFlags · ownedChickens)</summary>' +
+      '<label class="sr-only" for="global-json">계정 공용 기록 JSON</label>' +
+      '<textarea id="global-json" rows="5">' + esc(JSON.stringify(cleanG, null, 2)) + '</textarea>' +
+      '<div class="row-actions" style="margin-top:8px"><button type="button" class="btn" data-action="apply-global">계정 공용 기록 적용</button></div></details></section>';
   }
 
   function fmtVal(v) {
@@ -538,23 +593,44 @@
   }
 
   function syncTabButtons() {
+    let activeBtn = null;
     $$('.tab-btn[data-tab]').forEach((b) => {
       const on = (b.dataset.tab === activeTab);
       b.classList.toggle('active', on);
       b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.tabIndex = on ? 0 : -1;
+      if (on) activeBtn = b;
     });
+    const panel = $('#tab-content');
+    if (panel && activeBtn && activeBtn.id) {
+      panel.setAttribute('aria-labelledby', activeBtn.id);
+    }
+    return activeBtn;
+  }
+
+  function selectTab(tabName, opts) {
+    activeTab = tabName;
+    const btn = syncTabButtons();
+    renderModeBanner();
+    renderTabContent();
+    if (btn && typeof btn.scrollIntoView === 'function') {
+      try { btn.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
+    }
+    if (opts && opts.focus && btn) btn.focus();
   }
 
   function renderTabContent() {
     const box = $('#tab-content');
     if (!box) return;
     if (!hasLoaded()) { box.innerHTML = '<p class="empty">불러온 세이브가 없습니다</p>'; return; }
+    if (activeTab === 'global') { box.innerHTML = renderGlobal(); return; }
     if (activeTab === 'world') { box.innerHTML = renderWorld(); return; }
     if (activeTab === 'diff') { box.innerHTML = renderDiff(); return; }
     if (!hasLocal()) {
       box.innerHTML = '<section class="card"><h3>슬롯 세이브(local.sav)가 필요합니다</h3>' +
-        '<p class="hint">현재 전역 파일(global.sav)만 열려 있습니다. 인물 능력치·자질·특성·소지품·무공을 보려면 슬롯 폴더(world_1 등)의 local.sav를 열어주세요.</p>' +
-        '<div class="row-actions"><button type="button" class="primary" data-action="open-files">local.sav 열기</button></div></section>';
+        '<p class="hint">현재 계정 공용 기록(global.sav)만 열려 있습니다. 인물 능력치·자질·특성·소지품·무공을 보려면 슬롯 폴더(world_1 등)의 local.sav를 열어주세요.</p>' +
+        '<div class="row-actions"><button type="button" class="primary" data-action="open-files">local.sav 열기</button>' +
+        '<button type="button" data-action="go-global-tab">계정 공용 기록 탭으로 이동</button></div></section>';
       return;
     }
     ensureCharSelected();
@@ -661,6 +737,16 @@
       case 'ls-read':
         try { session.updateCharacterLifeSkill(currentCharId, el.dataset.skillId, val); renderWorkspace(); }
         catch (e) { toast('생활 기예를 변경할 수 없습니다', 'error'); } break;
+      case 'global-flags':
+        try {
+          session.updateGlobal({ globalFlags: el.value });
+          renderWorkspace();
+          toast('전역 플래그를 변경했습니다', 'success');
+        } catch (e) {
+          renderWorkspace();
+          toast((e && e.message) || '전역 플래그 형식이 올바르지 않습니다', 'error');
+        }
+        break;
       default: break;
     }
   }
@@ -674,7 +760,7 @@
       renderWorkspace();
       toast(label + ' 적용 완료', 'success');
     } catch (e) {
-      toast('형식이 올바르지 않습니다', 'error');
+      toast((e && e.message) || '형식이 올바르지 않습니다', 'error');
     }
   }
 
@@ -692,15 +778,67 @@
       currentCharId = null;
       if (hasLocal()) {
         ensureCharSelected();
-        if (activeTab === 'world' && !hasGlobal()) activeTab = 'stats';
+        if (activeTab === 'global' && !hasGlobal()) activeTab = 'stats';
       } else {
-        activeTab = 'world';
+        activeTab = 'global';
       }
       renderWorkspace();
       toast(slot.label + ' 슬롯을 불러왔습니다', 'success');
     } catch (e) {
       toast((e && e.message) || '슬롯을 읽을 수 없습니다', 'error');
     }
+  }
+
+  function saveLocalFile() {
+    if (!hasLocal()) { toast('먼저 슬롯 세이브(local.sav)를 열어주세요', 'error'); return; }
+    try {
+      const localSav = session.exportLocalBuffer();
+      if (!localSav || !localSav.length) { toast('저장할 슬롯 데이터가 없습니다', 'error'); return; }
+      const lName = loadedFiles.localName || 'local.sav';
+      const stillGlobalDirty = typeof session.isGlobalDirty === 'function' && session.isGlobalDirty();
+      const extraHint = stillGlobalDirty ? ' (계정 공용 기록 변경분은 계정 공용 기록 탭에서 따로 저장하세요)' : '';
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage({ type: 'save-files', localName: lName, localSav: Array.from(localSav) });
+        renderWorkspace();
+        toast(lName + ' 저장을 요청했습니다' + extraHint, 'success');
+      } else if (httpReady && currentServerSlot) {
+        fetch('/api/save?path=' + encodeURIComponent(currentServerSlot), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ slotDir: currentServerSlot, localSavB64: bytesToB64(localSav) })
+        }).then((r) => { if (!r.ok) throw new Error('fail'); renderWorkspace(); toast('서버에 슬롯을 저장했습니다' + extraHint, 'success'); })
+          .catch(() => toast('서버 저장에 실패했습니다', 'error'));
+      } else {
+        download(lName, localSav);
+        renderWorkspace();
+        toast(lName + ' 파일을 내려받았습니다' + extraHint, 'success');
+      }
+    } catch (e) { toast((e && e.message) || '슬롯을 저장할 수 없습니다', 'error'); }
+  }
+
+  function saveGlobalFile() {
+    if (!hasGlobal()) { toast('먼저 계정 공용 기록(global.sav)을 불러와 주세요', 'error'); return; }
+    try {
+      const globalSav = session.exportGlobalBuffer();
+      if (!globalSav || !globalSav.length) { toast('저장할 계정 공용 기록이 없습니다', 'error'); return; }
+      const gName = loadedFiles.globalName || 'global.sav';
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage({ type: 'save-files', globalName: gName, globalSav: Array.from(globalSav) });
+        renderWorkspace();
+        toast(gName + ' 저장을 요청했습니다', 'success');
+      } else if (httpReady && currentServerSlot && globalFromServer) {
+        fetch('/api/save?path=' + encodeURIComponent(currentServerSlot), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ slotDir: currentServerSlot, globalSavB64: bytesToB64(globalSav) })
+        }).then((r) => { if (!r.ok) throw new Error('fail'); renderWorkspace(); toast('서버에 계정 공용 기록을 저장했습니다', 'success'); })
+          .catch(() => toast('서버 저장에 실패했습니다', 'error'));
+      } else {
+        download(gName, globalSav);
+        renderWorkspace();
+        toast(gName + ' 계정 공용 기록 파일을 내려받았습니다', 'success');
+      }
+    } catch (e) { toast((e && e.message) || '계정 공용 기록을 저장할 수 없습니다', 'error'); }
   }
 
   function handleAction(btn) {
@@ -714,6 +852,7 @@
         folderSlots = [];
         activeFolderSlotKey = null;
         currentServerSlot = null;
+        globalFromServer = false;
         currentCharId = null;
         activeTab = 'stats';
         ensureCharSelected();
@@ -725,6 +864,52 @@
         if (inp) { inp.value = ''; inp.click(); }
         break;
       }
+      case 'open-global-file': {
+        const inp = $('#global-file-input');
+        if (inp) { inp.value = ''; inp.click(); }
+        break;
+      }
+      case 'go-global-tab':
+        selectTab('global');
+        break;
+      case 'detach-global':
+        if (!hasGlobal()) { toast('열려 있는 계정 공용 기록이 없습니다', 'info'); break; }
+        session.detachGlobalBuffer();
+        loadedFiles.globalName = null;
+        globalFromServer = false;
+        if (!hasLocal()) {
+          sourceMode = null;
+          folderSlots = [];
+          activeFolderSlotKey = null;
+          currentServerSlot = null;
+          activeTab = 'stats';
+        }
+        renderWorkspace();
+        toast('계정 공용 기록을 닫았습니다', 'info');
+        break;
+      case 'save-global-file':
+        saveGlobalFile();
+        break;
+      case 'add-global-chicken': {
+        if (!hasGlobal()) { toast('먼저 계정 공용 기록(global.sav)을 불러와 주세요', 'error'); break; }
+        const inp = $('#global-chicken-input');
+        const raw = inp ? inp.value.trim() : '';
+        if (!raw) { toast('신계 번호를 입력해 주세요', 'error'); break; }
+        try {
+          session.addGlobalChicken(raw);
+          renderWorkspace();
+          toast('신계 #' + raw + ' 추가 완료', 'success');
+        } catch (e) { toast((e && e.message) || '신계 번호가 올바르지 않습니다', 'error'); }
+        break;
+      }
+      case 'del-global-chicken':
+        if (!hasGlobal()) break;
+        try {
+          session.removeGlobalChicken(btn.dataset.chickenId);
+          renderWorkspace();
+          toast('신계 #' + btn.dataset.chickenId + ' 제거 완료', 'success');
+        } catch (e) { toast((e && e.message) || '신계를 제거할 수 없습니다', 'error'); }
+        break;
       case 'open-folder': {
         const inp = $('#folder-input');
         if (inp) { inp.value = ''; inp.click(); }
@@ -781,47 +966,8 @@
         break;
       case 'save-files':
         if (!hasLoaded()) { toast('먼저 세이브 파일을 열어주세요', 'error'); break; }
-        try {
-          const out = session.exportBuffers();
-          const hasG = !!(out && out.globalSav && out.globalSav.length);
-          const hasL = !!(out && out.localSav && out.localSav.length);
-          if (!hasG && !hasL) { toast('저장할 세이브 데이터가 없습니다', 'error'); break; }
-          const gName = loadedFiles.globalName || 'global.sav';
-          const lName = loadedFiles.localName || 'local.sav';
-          if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-            const payload = { type: 'save-files', globalName: gName, localName: lName };
-            if (hasG) payload.globalSav = Array.from(out.globalSav);
-            if (hasL) payload.localSav = Array.from(out.localSav);
-            window.chrome.webview.postMessage(payload);
-            toast('저장을 요청했습니다', 'success');
-          } else if (httpReady && currentServerSlot) {
-            const body = { slotDir: currentServerSlot };
-            if (hasG) body.globalSavB64 = bytesToB64(out.globalSav);
-            if (hasL) body.localSavB64 = bytesToB64(out.localSav);
-            fetch('/api/save?path=' + encodeURIComponent(currentServerSlot), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(body)
-            }).then((r) => { if (!r.ok) throw new Error('fail'); toast('서버에 저장했습니다', 'success'); })
-              .catch(() => toast('서버 저장에 실패했습니다', 'error'));
-          } else {
-            const savedNames = [];
-            if (hasL) {
-              download(lName, out.localSav);
-              savedNames.push(lName);
-            }
-            if (hasG) {
-              if (hasL) {
-                setTimeout(() => download(gName, out.globalSav), 150);
-              } else {
-                download(gName, out.globalSav);
-              }
-              savedNames.push(gName);
-            }
-            renderWorkspace();
-            toast(savedNames.join(', ') + ' 파일을 내려받았습니다', 'success');
-          }
-        } catch (e) { toast((e && e.message) || '저장할 수 없습니다', 'error'); }
+        if (hasLocal()) saveLocalFile();
+        else saveGlobalFile();
         break;
       case 'load-server-slot': {
         const sel = $('#slot-select');
@@ -841,11 +987,12 @@
             session.loadBuffers(g, l);
             sourceMode = 'server';
             currentServerSlot = target;
+            globalFromServer = !!g;
             loadedFiles = { localName: l ? 'local.sav' : null, globalName: g ? 'global.sav' : null };
             folderSlots = [];
             activeFolderSlotKey = null;
             currentCharId = null;
-            activeTab = hasLocal() ? 'stats' : 'world';
+            activeTab = hasLocal() ? 'stats' : 'global';
             ensureCharSelected();
             renderWorkspace();
             toast('슬롯을 불러왔습니다', 'success');
@@ -908,9 +1055,58 @@
       }
       case 'apply-world': applyJson('#world-json', (o) => session.updateWorld(o), '세계 상태'); break;
       case 'apply-taiwu': applyJson('#taiwu-json', (o) => session.updateTaiwu(o), '태오회 설정'); break;
-      case 'apply-global': applyJson('#global-json', (o) => session.updateGlobal(o), '전역 기록'); break;
+      case 'apply-global': applyJson('#global-json', (o) => session.updateGlobal(o), '계정 공용 기록'); break;
       default: break;
     }
+  }
+
+  function readGlobalFile(files) {
+    const rawList = Array.from(files || []).filter(Boolean);
+    if (!rawList.length) { toast('계정 공용 기록 파일(global.sav)을 선택하세요', 'error'); return; }
+    const candidates = rawList.filter((f) => isCandidateSaveFile(f, false));
+    if (!candidates.length) {
+      toast('올바른 계정 공용 기록 파일(global.sav)을 선택해 주세요', 'error');
+      return;
+    }
+    const file = candidates[0];
+    file.arrayBuffer().then((buf) => {
+      const bytes = new Uint8Array(buf);
+      const magic = inspectMagic(bytes);
+      if (magic.kind === 'local') {
+        toast('슬롯 파일(local.sav)입니다. 슬롯 파일은 상단 "슬롯 열기"에서 열고, 여기서는 계정 공용 기록(global.sav)을 선택해 주세요', 'error');
+        return;
+      }
+      if (magic.kind !== 'global') {
+        toast('계정 공용 기록 파일(global.sav, T1G) 형식이 아닙니다', 'error');
+        return;
+      }
+      if (magic.version !== 4) {
+        toast('태오회권 정식판(Archive v4) 계정 공용 기록 파일만 지원합니다', 'error');
+        return;
+      }
+      try {
+        if (!hasLoaded() || sourceMode === 'demo') {
+          session.loadBuffers(bytes, null);
+          sourceMode = 'file';
+          loadedFiles = { localName: null, globalName: file.name };
+          folderSlots = [];
+          activeFolderSlotKey = null;
+          currentServerSlot = null;
+          globalFromServer = false;
+          currentCharId = null;
+        } else {
+          session.attachGlobalBuffer(bytes);
+          if (!sourceMode) sourceMode = 'file';
+          globalFromServer = false;
+          loadedFiles.globalName = file.name;
+        }
+        activeTab = 'global';
+        renderWorkspace();
+        toast(file.name + ' 계정 공용 기록을 불러왔습니다', 'success');
+      } catch (err) {
+        toast((err && err.message) || '계정 공용 기록 해석에 실패했습니다', 'error');
+      }
+    }).catch(() => toast('계정 공용 기록 파일을 읽을 수 없습니다', 'error'));
   }
 
   function isCandidateSaveFile(file, fromFolder) {
@@ -1000,7 +1196,7 @@
           const g0 = validGlobals[0];
           folderSlots = [{
             key: 'slot-0',
-            label: g0.relPath + ' (전역 전용)',
+            label: g0.relPath + ' (계정 공용 기록)',
             localName: null,
             localBytes: null,
             globalName: g0.name,
@@ -1015,6 +1211,7 @@
       folderSlots = [];
       activeFolderSlotKey = null;
       currentServerSlot = null;
+      globalFromServer = false;
 
       const loc = validLocals[0] || null;
       const glob = validGlobals[0] || null;
@@ -1030,14 +1227,14 @@
           renderWorkspace();
           toast(loc.name + ', ' + glob.name + ' 파일을 불러왔습니다', 'success');
         } else if (loc) {
-          if (sourceMode === 'file' && hasGlobal() && !hasLocal()) {
+          if (sourceMode === 'file' && hasGlobal()) {
             session.attachLocalBuffer(loc.bytes);
             loadedFiles.localName = loc.name;
             currentCharId = null;
             activeTab = 'stats';
             ensureCharSelected();
             renderWorkspace();
-            toast(loc.name + ' 파일을 추가하여 전체 세이브를 불러왔습니다', 'success');
+            toast(loc.name + ' 슬롯을 불러왔습니다 (계정 공용 기록 유지)', 'success');
           } else {
             session.loadBuffers(null, loc.bytes);
             sourceMode = 'file';
@@ -1052,16 +1249,17 @@
           if (sourceMode === 'file' && hasLocal()) {
             session.attachGlobalBuffer(glob.bytes);
             loadedFiles.globalName = glob.name;
+            activeTab = 'global';
             renderWorkspace();
-            toast(glob.name + ' 전역 파일을 추가했습니다', 'success');
+            toast(glob.name + ' 계정 공용 기록을 불러왔습니다', 'success');
           } else {
             session.loadBuffers(glob.bytes, null);
             sourceMode = 'file';
             loadedFiles = { localName: null, globalName: glob.name };
             currentCharId = null;
-            activeTab = 'world';
+            activeTab = 'global';
             renderWorkspace();
-            toast('전역 파일(' + glob.name + ')만 열었습니다. 인물 편집은 슬롯 폴더의 local.sav를 여세요', 'info');
+            toast('계정 공용 기록(' + glob.name + ')을 열었습니다. 인물 편집은 슬롯 폴더의 local.sav를 여세요', 'info');
           }
         }
       } catch (err) {
@@ -1076,15 +1274,75 @@
       if (btn) { handleAction(btn); return; }
       const tab = e.target.closest('.tab-btn[data-tab]');
       if (tab) {
-        activeTab = tab.dataset.tab;
-        syncTabButtons();
-        renderTabContent();
+        selectTab(tab.dataset.tab);
+        return;
+      }
+      const gDrop = e.target.closest('#global-dropzone');
+      if (gDrop && !e.target.closest('button, a, input, select')) {
+        const inp = $('#global-file-input');
+        if (inp) { inp.value = ''; inp.click(); }
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      const tab = e.target && e.target.closest ? e.target.closest('.tab-btn[data-tab]') : null;
+      if (tab) {
+        const list = tab.closest('[role="tablist"]');
+        const tabs = list ? Array.from(list.querySelectorAll('.tab-btn[data-tab]')) : [];
+        const cur = tabs.indexOf(tab);
+        let next = -1;
+        if (e.key === 'ArrowRight') next = cur < 0 ? 0 : (cur + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = cur < 0 ? tabs.length - 1 : (cur - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next >= 0 && tabs[next]) {
+          e.preventDefault();
+          selectTab(tabs[next].dataset.tab, { focus: true });
+        }
+        return;
+      }
+      const gDrop = e.target && e.target.closest ? e.target.closest('#global-dropzone') : null;
+      if (gDrop) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const inp = $('#global-file-input');
+          if (inp) { inp.value = ''; inp.click(); }
+        } else if (e.key === ' ') {
+          e.preventDefault();
+        }
+      }
+    });
+    document.addEventListener('keyup', (e) => {
+      const gDrop = e.target && e.target.closest ? e.target.closest('#global-dropzone') : null;
+      if (gDrop && e.key === ' ') {
+        const inp = $('#global-file-input');
+        if (inp) { inp.value = ''; inp.click(); }
+      }
+    });
+    document.addEventListener('dragover', (e) => {
+      const gDrop = e.target && e.target.closest ? e.target.closest('#global-dropzone') : null;
+      if (gDrop) { e.preventDefault(); gDrop.classList.add('is-over'); }
+    });
+    document.addEventListener('dragleave', (e) => {
+      const gDrop = e.target && e.target.closest ? e.target.closest('#global-dropzone') : null;
+      if (gDrop) gDrop.classList.remove('is-over');
+    });
+    document.addEventListener('drop', (e) => {
+      const gDrop = e.target && e.target.closest ? e.target.closest('#global-dropzone') : null;
+      if (gDrop) {
+        e.preventDefault();
+        gDrop.classList.remove('is-over');
+        readGlobalFile(e.dataTransfer && e.dataTransfer.files);
       }
     });
     document.addEventListener('change', (e) => {
       const el = e.target;
       if (el.id === 'file-input') {
         if (el.files && el.files.length) readFiles(el.files, { fromFolder: false });
+        el.value = '';
+        return;
+      }
+      if (el.id === 'global-file-input') {
+        if (el.files && el.files.length) readGlobalFile(el.files);
         el.value = '';
         return;
       }
@@ -1134,7 +1392,11 @@
         openPicker();
       });
       drop.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPicker(); }
+        if (e.key === 'Enter') { e.preventDefault(); openPicker(); }
+        else if (e.key === ' ') { e.preventDefault(); }
+      });
+      drop.addEventListener('keyup', (e) => {
+        if (e.key === ' ') openPicker();
       });
       drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('is-over'); });
       drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));

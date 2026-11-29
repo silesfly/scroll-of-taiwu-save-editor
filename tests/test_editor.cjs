@@ -332,6 +332,127 @@ test('Catalog includes all 955 features (#0..#954) with pure Korean metadata', (
   eq(Catalog.features['954'], '만귀유조', '#954 evil immortal feature');
 });
 
+test('independent exportLocalBuffer/exportGlobalBuffer preserve peer dirty state and edits', () => {
+  const { globalSav, localSav } = Codec.createDemoSaveBundle();
+  const s = Core.createSession(Catalog).loadBuffers(globalSav, localSav);
+  eq(s.isLocalDirty(), false, 'initial local clean');
+  eq(s.isGlobalDirty(), false, 'initial global clean');
+
+  s.addCharacterFeature(1, 606);
+  s.updateGlobal({ globalFlags: '42', ownedChickens: [1, 2, 7] });
+  eq(s.isLocalDirty(), true, 'local dirty after feature add');
+  eq(s.isGlobalDirty(), true, 'global dirty after updateGlobal');
+  eq(s.getSummary().localDirty, true, 'summary localDirty true');
+  eq(s.getSummary().globalDirty, true, 'summary globalDirty true');
+
+  // Export local only -> clears localDirty, keeps globalDirty & global edits
+  const outLocal = s.exportLocalBuffer();
+  ok(outLocal instanceof Uint8Array && outLocal.length > 0, 'exportLocalBuffer returns Uint8Array');
+  eq(s.isLocalDirty(), false, 'local clean after exportLocalBuffer');
+  eq(s.isGlobalDirty(), true, 'global still dirty after exportLocalBuffer');
+  eq(s.model.global.globalFlags, '42', 'pending globalFlags kept');
+  deepEq(s.model.global.ownedChickens, [1, 2, 7], 'pending ownedChickens kept');
+
+  const reLocal = Core.createSession(Catalog).loadBuffers(null, outLocal);
+  ok(reLocal.getCharacterDetail(1).featureIds.includes(606), 'local export persisted #606');
+
+  // Edit local again, then export global only -> clears globalDirty, keeps localDirty & local edits
+  s.addCharacterFeature(1, 929);
+  eq(s.isLocalDirty(), true, 'local dirty again');
+  const outGlobal = s.exportGlobalBuffer();
+  ok(outGlobal instanceof Uint8Array && outGlobal.length > 0, 'exportGlobalBuffer returns Uint8Array');
+  eq(s.isGlobalDirty(), false, 'global clean after exportGlobalBuffer');
+  eq(s.isLocalDirty(), true, 'local still dirty after exportGlobalBuffer');
+  ok(s.getCharacterDetail(1).featureIds.includes(929), 'pending local edit kept after exportGlobalBuffer');
+
+  const reGlobal = Core.createSession(Catalog).loadBuffers(outGlobal, null);
+  eq(reGlobal.model.global.globalFlags, '42', 'global export persisted globalFlags');
+  deepEq(reGlobal.model.global.ownedChickens, [1, 2, 7], 'global export persisted ownedChickens');
+});
+
+test('detachGlobalBuffer, updateGlobal validation, add/removeGlobalChicken, and attachLocalBuffer replacement', () => {
+  const { globalSav, localSav } = Codec.createDemoSaveBundle();
+  const s = Core.createSession(Catalog).loadBuffers(globalSav, localSav);
+  const origAch = s.model.global.achievementsCount;
+
+  assert.throws(() => s.updateGlobal({ globalFlags: '-1' }), 'reject negative globalFlags');
+  assert.throws(() => s.updateGlobal({ globalFlags: '18446744073709551616' }), 'reject u64 overflow');
+  assert.throws(() => s.updateGlobal({ globalFlags: 'abc' }), 'reject non-numeric globalFlags');
+  assert.throws(() => s.updateGlobal({ ownedChickens: [40000] }), 'reject i16 overflow');
+
+  s.updateGlobal({ globalFlags: '00099', ownedChickens: [3, 3, 5], achievementsCount: 999 });
+  eq(s.model.global.globalFlags, '99', 'leading zeros normalized');
+  deepEq(s.model.global.ownedChickens, [3, 5], 'duplicate chickens deduplicated');
+  eq(s.model.global.achievementsCount, origAch, 'read-only achievementsCount preserved');
+
+  s.addGlobalChicken('12');
+  s.addGlobalChicken(12);
+  deepEq(s.model.global.ownedChickens, [3, 5, 12], 'addGlobalChicken unique');
+  s.removeGlobalChicken(5);
+  deepEq(s.model.global.ownedChickens, [3, 12], 'removeGlobalChicken removes target');
+
+  // Replace local while both loaded -> global edits preserved
+  s.attachLocalBuffer(localSav);
+  eq(s.getSummary().hasLocal, true, 'local replaced');
+  eq(s.getSummary().hasGlobal, true, 'global kept on local replacement');
+  eq(s.model.global.globalFlags, '99', 'globalFlags preserved on local replacement');
+  deepEq(s.model.global.ownedChickens, [3, 12], 'ownedChickens preserved on local replacement');
+  eq(s.isGlobalDirty(), true, 'globalDirty preserved on local replacement');
+
+  // Detach global while local loaded -> local edit kept, global cleared
+  s.addCharacterFeature(1, 606);
+  s.detachGlobalBuffer();
+  eq(s.getSummary().hasGlobal, false, 'global detached');
+  eq(s.getSummary().hasLocal, true, 'local kept after detachGlobalBuffer');
+  eq(s.isGlobalDirty(), false, 'globalDirty false after detach');
+  eq(s.isLocalDirty(), true, 'localDirty kept after detach');
+  ok(s.getCharacterDetail(1).featureIds.includes(606), 'local edit kept after detach');
+
+  // Detach global when only global loaded -> session reset
+  const sOnlyG = Core.createSession(Catalog).loadBuffers(globalSav, null);
+  sOnlyG.detachGlobalBuffer();
+  eq(sOnlyG.getSummary().hasGlobal, false, 'only-global detach hasGlobal false');
+  eq(sOnlyG.getSummary().hasLocal, false, 'only-global detach hasLocal false');
+  eq(sOnlyG.model, null, 'only-global detach resets model');
+});
+
+test('attachGlobalBuffer preserves pending local edits, resets clean baseline after detach, and works on empty session', () => {
+  const { globalSav, localSav } = Codec.createDemoSaveBundle();
+  const origLocalParsed = Codec.parseArchive(localSav, { strictCrc: true });
+
+  // 1) local edited -> attachGlobalBuffer keeps #606, localDirty=true, globalDirty=false
+  const s = Core.createSession(Catalog).loadBuffers(null, localSav);
+  s.addCharacterFeature(1, 606);
+  eq(s.isLocalDirty(), true, 'local dirty before attachGlobalBuffer');
+  s.attachGlobalBuffer(globalSav);
+  eq(s.getSummary().hasGlobal, true, 'global attached');
+  ok(s.getCharacterDetail(1).featureIds.includes(606), 'local #606 preserved after attachGlobalBuffer');
+  eq(s.isLocalDirty(), true, 'localDirty preserved after attachGlobalBuffer');
+  eq(s.isGlobalDirty(), false, 'globalDirty false right after attachGlobalBuffer');
+
+  // 2) exportLocalBuffer preserves untouched workingDbBytes and does not inject domain 0
+  const outLocal = s.exportLocalBuffer();
+  const reParsedL = Codec.parseArchive(outLocal, { strictCrc: true });
+  eq(reParsedL.magic, 'T1L', 'exported local magic T1L');
+  eq(reParsedL.workingDbBytes.length, origLocalParsed.workingDbBytes.length, 'workingDbBytes length preserved');
+  ok(Buffer.from(reParsedL.workingDbBytes).equals(Buffer.from(origLocalParsed.workingDbBytes)), 'workingDbBytes byte-identical');
+
+  // 3) detach -> re-attach global resets baseline so globalDirty is false
+  s.updateGlobal({ globalFlags: '777' });
+  eq(s.isGlobalDirty(), true, 'global dirty before detach');
+  s.detachGlobalBuffer();
+  eq(s.isGlobalDirty(), false, 'global clean after detach');
+  s.attachGlobalBuffer(globalSav);
+  eq(s.isGlobalDirty(), false, 'global clean right after re-attach');
+
+  // 4) empty session attachGlobalBuffer works cleanly
+  const sEmpty = Core.createSession(Catalog);
+  sEmpty.attachGlobalBuffer(globalSav);
+  eq(sEmpty.getSummary().hasGlobal, true, 'empty session attachGlobalBuffer hasGlobal');
+  eq(sEmpty.getSummary().hasLocal, false, 'empty session attachGlobalBuffer hasLocal false');
+  eq(sEmpty.isGlobalDirty(), false, 'empty session attachGlobalBuffer clean');
+});
+
 console.log('\n────────────────────────────────────────');
 console.log('passed: ' + passed + ', failed: ' + failures.length);
 if (failures.length) {

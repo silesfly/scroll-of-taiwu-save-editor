@@ -51,9 +51,15 @@ select,input[type=search],input[type=number],input[type=text]{font:inherit;font-
 .char-list button[aria-selected="true"]{background:var(--panel2);border-color:var(--accent);color:#fff}
 .char-list .meta{color:var(--muted);font-size:11px}
 .main-panel{display:flex;flex-direction:column;min-height:420px;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.tabs{display:flex;flex-wrap:wrap;gap:4px;padding:8px;border-bottom:1px solid var(--line);background:var(--panel2)}
-.tab-btn{font-size:13px;padding:6px 10px;background:transparent;border-color:transparent}
-.tab-btn[aria-selected="true"]{background:var(--panel);border-color:var(--accent);color:#fff;font-weight:600}
+.tabs{display:flex;flex-wrap:nowrap;overflow-x:auto;gap:4px;padding:8px;border-bottom:1px solid var(--line);background:var(--panel2);scroll-snap-type:inline proximity}
+.tab-btn{flex:none;position:relative;white-space:nowrap;font-size:13px;font-weight:500;padding:6px 10px 8px;background:transparent;border-color:transparent;scroll-snap-align:start}
+.tab-btn[aria-selected="true"]{background:var(--panel);border-color:var(--line);color:var(--accent)}
+.tab-btn[aria-selected="true"]::after{content:"";position:absolute;inset:auto 4px 0;border-block-end:3px solid var(--accent)}
+.dropzone.is-compact{margin:12px 0;padding:18px 14px}
+.global-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.json-details{margin-top:12px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--panel2)}
+.json-details summary{cursor:pointer;font-size:13px;color:var(--muted)}
+.json-details textarea{width:100%;margin-top:8px;font:12px/1.45 var(--font-mono,ui-monospace,monospace);color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px}
 #tab-content{flex:1;overflow:auto;padding:16px}
 #tab-content h2{font-size:16px;margin-bottom:10px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;margin-bottom:16px}
@@ -421,11 +427,12 @@ html[data-hyup-skin="m1"] :focus-visible {
   </div>
   <div class="actions">
     <button type="button" data-action="load-demo">데모 불러오기</button>
-    <button type="button" data-action="open-files">파일 열기</button>
+    <button type="button" data-action="open-files" aria-label="슬롯 세이브(local.sav) 파일 열기">슬롯 열기</button>
     <button type="button" data-action="open-folder">폴더 열기</button>
+    <button type="button" data-action="open-global-file" aria-label="계정 공용 기록(global.sav) 파일 열기">공용 기록 열기</button>
     <button type="button" data-action="open-feature-catalog">특성 도감 (#번호)</button>
     <button type="button" data-action="export-json">JSON 내보내기</button>
-    <button type="button" class="primary" data-action="save-files">저장하기</button>
+    <button id="btn-save-top" type="button" class="primary" data-action="save-files">저장하기</button>
   </div>
   <div id="folder-slot-bar" class="folder-slot-bar" hidden>
     <label for="folder-slot-select">슬롯</label>
@@ -437,6 +444,7 @@ html[data-hyup-skin="m1"] :focus-visible {
     <button type="button" data-action="load-server-slot">슬롯 불러오기</button>
   </div>
   <input id="file-input" type="file" multiple accept=".sav,.sp" hidden>
+  <input id="global-file-input" type="file" accept=".sav,.sp" hidden>
   <input id="folder-input" type="file" webkitdirectory directory multiple hidden>
 </header>
 
@@ -445,13 +453,14 @@ html[data-hyup-skin="m1"] :focus-visible {
 <main id="welcome-panel" class="wrap">
   <section class="card hero">
     <h1>태오회권 세이브 에디터</h1>
-    <p class="lead">세이브 파일(<code>local.sav</code>) 1개만 열어도 인물의 능력치·자질·소지품·무공과 세계 기록을 한자리에서 확인하고 고칠 수 있습니다.</p>
-    <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="세이브 파일(local.sav)을 여기에 놓거나 눌러서 선택하세요">
-      <strong>세이브 파일(<code>local.sav</code>)을 여기에 끌어다 놓거나 눌러서 선택하세요</strong>
-      <span>슬롯 폴더(<code>world_1</code> 등) 안의 <code>local.sav</code> 1개만 선택하면 됩니다. 전역 <code>global.sav</code>를 함께 열거나 <code>SaveGames</code> 폴더 통째로 열 수도 있습니다.</span>
+    <p class="lead">슬롯 세이브(<code>local.sav</code>) 1개만 열어도 인물·자질·소지품·무공·세계를 편집할 수 있으며, 계정 공용 기록(<code>global.sav</code>)은 전용 탭에서 따로 불러와 편집·저장할 수 있습니다.</p>
+    <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="슬롯 세이브 파일(local.sav)을 여기에 놓거나 눌러서 선택하세요">
+      <strong>슬롯 세이브(<code>local.sav</code>)를 여기에 끌어다 놓거나 눌러서 선택하세요</strong>
+      <span>슬롯 폴더(<code>world_1</code> 등) 안의 <code>local.sav</code>를 열거나 <code>SaveGames</code> 폴더를 열 수 있습니다. 계정 공용 기록(<code>global.sav</code>)은 별도 탭에서 따로 불러옵니다.</span>
     </div>
     <div class="hero-actions">
-      <button id="btn-open" type="button" class="primary" data-action="open-files">파일 열기 (local.sav)</button>
+      <button id="btn-open" type="button" class="primary" data-action="open-files">슬롯 파일 열기 (local.sav)</button>
+      <button id="btn-open-global" type="button" data-action="open-global-file">계정 공용 기록 열기 (global.sav)</button>
       <button id="btn-open-folder" type="button" data-action="open-folder">폴더 열기 (SaveGames)</button>
       <button id="btn-demo" type="button" data-action="load-demo">데모 저장 불러오기</button>
       <button id="btn-feat-catalog" type="button" data-action="open-feature-catalog">전체 특성 #번호 도감 (955종)</button>
@@ -483,14 +492,15 @@ html[data-hyup-skin="m1"] :focus-visible {
 
   <section class="main-panel" aria-label="편집 영역">
     <div class="tabs" role="tablist" aria-label="편집 항목">
-      <button type="button" class="tab-btn" role="tab" data-tab="stats" aria-selected="true">기본·속성</button>
-      <button type="button" class="tab-btn" role="tab" data-tab="qual" aria-selected="false">자질·특성</button>
-      <button type="button" class="tab-btn" role="tab" data-tab="items" aria-selected="false">자원·소지품</button>
-      <button type="button" class="tab-btn" role="tab" data-tab="skills" aria-selected="false">무공·기예</button>
-      <button type="button" class="tab-btn" role="tab" data-tab="world" aria-selected="false">세계·전승</button>
-      <button type="button" class="tab-btn" role="tab" data-tab="diff" aria-selected="false">프리셋·변경내역</button>
+      <button id="tab-stats" type="button" class="tab-btn" role="tab" data-tab="stats" aria-selected="true" tabindex="0">기본·속성</button>
+      <button id="tab-qual" type="button" class="tab-btn" role="tab" data-tab="qual" aria-selected="false" tabindex="-1">자질·특성</button>
+      <button id="tab-items" type="button" class="tab-btn" role="tab" data-tab="items" aria-selected="false" tabindex="-1">자원·소지품</button>
+      <button id="tab-skills" type="button" class="tab-btn" role="tab" data-tab="skills" aria-selected="false" tabindex="-1">무공·기예</button>
+      <button id="tab-world" type="button" class="tab-btn" role="tab" data-tab="world" aria-selected="false" tabindex="-1">세계·전승</button>
+      <button id="tab-global" type="button" class="tab-btn" role="tab" data-tab="global" aria-selected="false" tabindex="-1">계정 공용 기록</button>
+      <button id="tab-diff" type="button" class="tab-btn" role="tab" data-tab="diff" aria-selected="false" tabindex="-1">프리셋·변경내역</button>
     </div>
-    <div id="tab-content" role="tabpanel" tabindex="0"></div>
+    <div id="tab-content" role="tabpanel" aria-labelledby="tab-stats" tabindex="0"></div>
   </section>
 </div>
 

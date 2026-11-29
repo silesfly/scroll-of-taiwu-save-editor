@@ -50,6 +50,68 @@
 
   function cloneJSON(x) { return JSON.parse(JSON.stringify(x)); }
 
+  var U64_MAX_TEXT = '18446744073709551615';
+
+  function normalizeU64Text(value) {
+    var text;
+    if (typeof value === 'number') {
+      if (!isFinite(value) || Math.floor(value) !== value || value < 0 || value > 9007199254740991) {
+        throw new Error('전역 플래그는 0 이상의 64비트 정수여야 합니다.');
+      }
+      text = String(value);
+    } else if (typeof value === 'string') {
+      text = value.trim();
+    } else {
+      throw new Error('전역 플래그는 0 이상의 64비트 정수여야 합니다.');
+    }
+    if (!/^[0-9]+$/.test(text)) {
+      throw new Error('전역 플래그는 숫자로만 입력해 주세요.');
+    }
+    while (text.length > 1 && text.charAt(0) === '0') text = text.slice(1);
+    if (text.length > U64_MAX_TEXT.length || (text.length === U64_MAX_TEXT.length && text > U64_MAX_TEXT)) {
+      throw new Error('전역 플래그가 64비트 최대값을 초과했습니다.');
+    }
+    return text;
+  }
+
+  function normalizeChickenId(id) {
+    var n = typeof id === 'string' && id.trim() !== '' ? Number(id.trim()) : id;
+    if (typeof n !== 'number' || !isFinite(n) || Math.floor(n) !== n || n < -32768 || n > 32767) {
+      throw new Error('신계 번호는 -32768 ~ 32767 사이의 정수여야 합니다.');
+    }
+    return n;
+  }
+
+  function normalizeOwnedChickens(value) {
+    if (!Array.isArray(value)) {
+      throw new Error('보유 신계 목록은 배열 형식이어야 합니다.');
+    }
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < value.length; i++) {
+      var id = normalizeChickenId(value[i]);
+      var key = 'k' + id;
+      if (!seen[key]) {
+        seen[key] = true;
+        out.push(id);
+      }
+    }
+    return out;
+  }
+
+  function stripInternalKeys(value) {
+    if (value === null || value === undefined || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(stripInternalKeys);
+    var out = {};
+    var keys = Object.keys(value).sort();
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k.charAt(0) === '_') continue;
+      out[k] = stripInternalKeys(value[k]);
+    }
+    return out;
+  }
+
   function detectArchiveKind(bytes) {
     if (!bytes) return null;
     var data = bytes;
@@ -244,6 +306,94 @@
     return this;
   };
 
+  TaiwuEditorSession.prototype._parseBaseline = function () {
+    try {
+      var parsed = JSON.parse(this.baselineJson || '{}');
+      return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  };
+
+  TaiwuEditorSession.prototype._clearLocalDirtyFlags = function () {
+    if (!this.model) return;
+    var groups = [this.model.characters, this.model.combatSkills, this.model.objectItems];
+    groups.forEach(function (group) {
+      if (Array.isArray(group)) {
+        group.forEach(function (item) {
+          if (item && typeof item === 'object') delete item._dirty;
+        });
+      }
+    });
+  };
+
+  TaiwuEditorSession.prototype.detachGlobalBuffer = function () {
+    this.globalParsed = null;
+    if (!this.localParsed) {
+      this.model = null;
+      this.baselineJson = '{}';
+      this.modifiedLog = [];
+      return this;
+    }
+    if (this.model) {
+      this.model.global = { globalFlags: '0', ownedChickens: [], achievementsCount: 0, _dirty: false };
+      this._ensureShape();
+      var baseObj = this._parseBaseline();
+      baseObj.global = cloneJSON(this.model.global);
+      this.baselineJson = JSON.stringify(baseObj);
+    }
+    return this;
+  };
+
+  TaiwuEditorSession.prototype.isGlobalDirty = function () {
+    if (!this.globalParsed || !this.model) return false;
+    var base = this._parseBaseline();
+    return JSON.stringify(stripInternalKeys(this.model.global || {})) !== JSON.stringify(stripInternalKeys(base.global || {}));
+  };
+
+  TaiwuEditorSession.prototype.isLocalDirty = function () {
+    if (!this.localParsed || !this.model) return false;
+    var base = this._parseBaseline();
+    var localNow = Object.assign({}, this.model, { global: null });
+    var localBase = Object.assign({}, base, { global: null });
+    return JSON.stringify(stripInternalKeys(localNow)) !== JSON.stringify(stripInternalKeys(localBase));
+  };
+
+  TaiwuEditorSession.prototype.exportLocalBuffer = function () {
+    if (!this.model || !this.localParsed) {
+      throw new Error('불러온 슬롯 세이브(local.sav)가 없습니다.');
+    }
+    Codec.applyModelToParsed(
+      this.localParsed,
+      this.localParsed,
+      Object.assign({}, this.model, { global: null })
+    );
+    var localSav = Codec.serializeArchive(this.localParsed);
+    this._clearLocalDirtyFlags();
+    var prevBase = this._parseBaseline();
+    var nextBase = cloneJSON(this.model);
+    if (this.globalParsed && prevBase && prevBase.global) {
+      nextBase.global = prevBase.global;
+    }
+    this.baselineJson = JSON.stringify(nextBase);
+    return localSav;
+  };
+
+  TaiwuEditorSession.prototype.exportGlobalBuffer = function () {
+    if (!this.model || !this.globalParsed) {
+      throw new Error('불러온 계정 공용 기록(global.sav)이 없습니다.');
+    }
+    Codec.applyModelToParsed(this.globalParsed, null, { global: this.model.global });
+    var globalSav = Codec.serializeArchive(this.globalParsed);
+    if (this.model.global && typeof this.model.global === 'object') {
+      this.model.global._dirty = false;
+    }
+    var nextBase = this._parseBaseline();
+    nextBase.global = cloneJSON(this.model.global);
+    this.baselineJson = JSON.stringify(nextBase);
+    return globalSav;
+  };
+
   TaiwuEditorSession.prototype.exportBuffers = function () {
     if (!this.model || (!this.localParsed && !this.globalParsed)) {
       throw new Error('불러온 저장 데이터가 없습니다.');
@@ -261,15 +411,11 @@
     }
     var globalSav = this.globalParsed ? Codec.serializeArchive(this.globalParsed) : null;
     var localSav = this.localParsed ? Codec.serializeArchive(this.localParsed) : null;
+    this._clearLocalDirtyFlags();
+    if (this.model.global && typeof this.model.global === 'object') {
+      this.model.global._dirty = false;
+    }
     this.baselineJson = JSON.stringify(this.model);
-    var groups = [this.model.characters, this.model.combatSkills, this.model.objectItems];
-    groups.forEach(function (group) {
-      if (Array.isArray(group)) {
-        group.forEach(function (item) {
-          if (item && typeof item === 'object') delete item._dirty;
-        });
-      }
-    });
     return { globalSav: globalSav, localSav: localSav };
   };
 
@@ -339,6 +485,8 @@
         stackableCount: 0,
         dirtyCount: 0,
         isDirty: false,
+        localDirty: false,
+        globalDirty: false,
         hasGlobal: !!this.globalParsed,
         hasLocal: !!this.localParsed
       };
@@ -346,9 +494,11 @@
     var w = m.world || {};
     var hero = this._findChar(this._heroId());
     var hasLocal = !!this.localParsed;
+    var localDirty = this.isLocalDirty();
+    var globalDirty = this.isGlobalDirty();
     var heroName = hasLocal
       ? safeDisplayName((w.taiwuSurname || '') + (w.taiwuGivenName || ''), hero ? this._charDisplayName(hero) : '이름없음')
-      : '전역 전용';
+      : '계정 공용 기록';
     return {
       heroName: heroName,
       dateText: hasLocal ? formatTaiwuDate(w.currDate) : '-',
@@ -358,8 +508,10 @@
       combatSkillCount: m.combatSkills.length,
       itemCount: m.objectItems.length,
       stackableCount: m.stackableItems.length,
-      dirtyCount: this._dirtyCount(),
-      isDirty: JSON.stringify(m) !== this.baselineJson,
+      dirtyCount: this._dirtyCount() + (globalDirty ? 1 : 0),
+      isDirty: localDirty || globalDirty,
+      localDirty: localDirty,
+      globalDirty: globalDirty,
       hasGlobal: !!this.globalParsed,
       hasLocal: hasLocal
     };
@@ -519,8 +671,44 @@
   };
 
   TaiwuEditorSession.prototype.updateGlobal = function (patch) {
-    Object.assign(this.model.global, patch || {});
+    if (!this.model) {
+      throw new Error('불러온 저장 데이터가 없습니다.');
+    }
+    if (!this.model.global) this.model.global = {};
+    if (!patch || typeof patch !== 'object') return this.model.global;
+    var hasFlags = Object.prototype.hasOwnProperty.call(patch, 'globalFlags');
+    var hasChickens = Object.prototype.hasOwnProperty.call(patch, 'ownedChickens');
+    var nextFlags = hasFlags ? normalizeU64Text(patch.globalFlags) : null;
+    var nextChickens = hasChickens ? normalizeOwnedChickens(patch.ownedChickens) : null;
+    if (hasFlags) this.model.global.globalFlags = nextFlags;
+    if (hasChickens) this.model.global.ownedChickens = nextChickens;
+    if (hasFlags || hasChickens) this.model.global._dirty = true;
     return this.model.global;
+  };
+
+  TaiwuEditorSession.prototype.addGlobalChicken = function (chickenId) {
+    if (!this.model) {
+      throw new Error('불러온 저장 데이터가 없습니다.');
+    }
+    if (!this.model.global) this.model.global = {};
+    var id = normalizeChickenId(chickenId);
+    var list = normalizeOwnedChickens(Array.isArray(this.model.global.ownedChickens) ? this.model.global.ownedChickens : []);
+    if (list.indexOf(id) < 0) list.push(id);
+    this.model.global.ownedChickens = list;
+    this.model.global._dirty = true;
+    return list;
+  };
+
+  TaiwuEditorSession.prototype.removeGlobalChicken = function (chickenId) {
+    if (!this.model) {
+      throw new Error('불러온 저장 데이터가 없습니다.');
+    }
+    if (!this.model.global) this.model.global = {};
+    var id = normalizeChickenId(chickenId);
+    var list = normalizeOwnedChickens(Array.isArray(this.model.global.ownedChickens) ? this.model.global.ownedChickens : []);
+    this.model.global.ownedChickens = list.filter(function (v) { return v !== id; });
+    this.model.global._dirty = true;
+    return this.model.global.ownedChickens;
   };
 
   /* ---------- 캐릭터 수정 ---------- */
@@ -796,7 +984,7 @@
       });
     }
 
-    walk(before.global, after.global, 'global', '글로벌', '글로벌');
+    walk(before.global, after.global, 'global', '계정 공용 기록', '계정 공용 기록');
     walk(before.world, after.world, 'world', '월드', '월드');
     walk(before.taiwu, after.taiwu, 'taiwu', '태오', '태오');
 
